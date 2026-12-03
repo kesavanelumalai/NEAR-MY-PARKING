@@ -9,6 +9,8 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+import account
+import owner
 import admin
 import migrate
 import security
@@ -32,6 +34,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="NearMyPark API", lifespan=lifespan)
 app.include_router(admin.router)
+app.include_router(owner.router)
+app.include_router(account.router)
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -87,6 +91,8 @@ def register(body: dict = Body(...), db: Session = Depends(get_db)):
         return err(400, "All fields are required")
 
     email, phone, name = email.strip().lower(), phone.strip(), name.strip()
+    if not (len(phone) == 10 and phone.isdigit()):
+        return err(400, "Enter a 10-digit mobile number")
 
     if db.query(User).filter(User.email == email).first():
         return err(409, "Email already registered")
