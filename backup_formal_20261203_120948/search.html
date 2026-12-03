@@ -1,0 +1,880 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>Search Parking</title>
+
+<style>
+
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:url('https://images.unsplash.com/photo-1506521781263-d8422e82f27a')
+    no-repeat center center/cover;
+    background-size:cover;
+}
+
+/* OVERLAY */
+.overlay{
+    background:rgba(0,0,0,0.65);
+    min-height:100vh;
+    padding:30px;
+}
+
+/* MAIN CONTAINER */
+.container{
+    width:95%;
+    margin:auto;
+    background:rgba(255,255,255,0.96);
+    border-radius:15px;
+    padding:25px;
+    box-shadow:0 10px 30px rgba(0,0,0,0.3);
+}
+
+/* TITLE */
+h2{
+    text-align:center;
+    color:#2a5298;
+    margin-bottom:25px;
+}
+
+/* FORM */
+.form-group{
+    text-align:center;
+}
+
+input,select{
+
+    width:280px;
+
+    padding:12px;
+
+    margin:10px;
+
+    border-radius:8px;
+
+    border:1px solid #ccc;
+
+    font-size:15px;
+}
+
+button{
+
+    background:#2a5298;
+
+    color:white;
+
+    border:none;
+
+    padding:12px 20px;
+
+    border-radius:8px;
+
+    cursor:pointer;
+
+    font-size:15px;
+}
+
+button:hover{
+    background:#1d3d75;
+}
+
+/* TABLE */
+.table{
+    width:100%;
+    border-collapse:collapse;
+    margin-top:25px;
+    background:white;
+}
+
+.table th{
+
+    background:#2a5298;
+
+    color:white;
+
+    padding:12px;
+}
+
+.table td{
+
+    padding:12px;
+
+    border-bottom:1px solid #ddd;
+
+    text-align:center;
+}
+
+.table tr:hover{
+    background:#f5f5f5;
+}
+
+/* STATUS */
+.available{
+    color:green;
+    font-weight:bold;
+}
+
+.booked{
+    color:red;
+    font-weight:bold;
+}
+
+/* MODAL */
+#requestModal{
+
+    display:none;
+
+    position:fixed;
+
+    top:0;
+    left:0;
+
+    width:100%;
+    height:100%;
+
+    background:rgba(0,0,0,0.7);
+
+    z-index:999;
+}
+
+.modal-box{
+
+    width:350px;
+
+    background:white;
+
+    margin:80px auto;
+
+    padding:25px;
+
+    border-radius:12px;
+
+    text-align:center;
+}
+
+.modal-box input{
+    width:90%;
+}
+
+.disabled-btn{
+
+    background:gray;
+
+    cursor:not-allowed;
+}
+
+/* NO DATA */
+.no-data{
+
+    text-align:center;
+
+    color:white;
+
+    margin-top:30px;
+
+    font-size:22px;
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+
+<!-- BOOKING MODAL -->
+<div id="requestModal">
+
+    <div class="modal-box">
+
+        <h3 style="color:#2a5298">
+            📅 Booking Request
+        </h3>
+
+        <label>From Date</label><br>
+
+        <input
+type="date"
+id="modalFromDate"
+readonly>
+
+        <br><br>
+
+        <label>From Time</label><br>
+
+        <input
+type="time"
+id="modalFromTime"
+readonly>
+
+        <br><br>
+
+        <label>To Date</label><br>
+
+        <input
+type="date"
+id="modalToDate"
+readonly>
+
+        <br><br>
+
+        <label>To Time</label><br>
+
+        <input
+type="time"
+id="modalToTime"
+readonly>
+
+        <br><br>
+
+        <button onclick="submitRequest()">
+            Submit
+        </button>
+
+        <button onclick="closeModal()">
+            Cancel
+        </button>
+
+    </div>
+
+</div>
+
+<!-- MAIN -->
+<div class="overlay">
+
+<div class="container">
+
+<h2>🚗 Search Parking</h2>
+
+<div class="form-group">
+
+<input
+type="text"
+id="location"
+placeholder="Enter Location">
+
+<input
+type="text"
+id="address"
+placeholder="Enter Address">
+
+<br>
+
+<select id="vehicleType">
+
+    <option>2 Wheeler</option>
+
+    <option>4 Wheeler Small</option>
+
+    <option>4 Wheeler Big</option>
+
+    <option>Heavy Vehicle</option>
+
+</select>
+
+<br>
+
+<!-- SEARCH SLOT -->
+
+<label>From Date</label>
+
+<input type="date"
+id="searchFromDate">
+
+<label>From Time</label>
+
+<input type="time"
+id="searchFromTime">
+
+<br>
+
+<label>To Date</label>
+
+<input type="date"
+id="searchToDate">
+
+<label>To Time</label>
+
+<input type="time"
+id="searchToTime">
+
+<br><br>
+
+<button onclick="searchParking()">
+
+    🔍 Search Parking
+
+</button>
+
+</div>
+
+<div id="result"></div>
+
+</div>
+
+</div>
+
+<script>
+
+let userLat = 0;
+
+let userLng = 0;
+
+let selectedParkingId = null;
+
+// 📡 CURRENT LOCATION
+navigator.geolocation.getCurrentPosition(
+
+    pos => {
+
+        userLat =
+        pos.coords.latitude;
+
+        userLng =
+        pos.coords.longitude;
+
+        console.log(
+            userLat,
+            userLng
+        );
+    },
+
+    err => {
+
+        console.log(err);
+
+        alert(
+            "Location permission required"
+        );
+    }
+);
+
+// 🔍 SEARCH PARKING
+function searchParking(){
+
+    let location =
+    document.getElementById("location")
+    .value.trim();
+
+    let address =
+    document.getElementById("address")
+    .value.trim();
+
+    let vehicleType =
+    document.getElementById("vehicleType")
+    .value;
+
+    let fromDate =
+    document.getElementById("searchFromDate")
+    .value;
+
+    let fromTime =
+    document.getElementById("searchFromTime")
+    .value;
+
+    let toDate =
+    document.getElementById("searchToDate")
+    .value;
+
+    let toTime =
+    document.getElementById("searchToTime")
+    .value;
+
+    // VALIDATION
+    if(!location && !address){
+
+        alert(
+            "Enter location or address"
+        );
+
+        return;
+    }
+
+    if(
+        !fromDate ||
+        !fromTime ||
+        !toDate ||
+        !toTime
+    ){
+
+        alert(
+            "Select booking date & time"
+        );
+
+        return;
+    }
+
+    let requestData = {
+
+        location:location,
+
+        address:address,
+
+        vehicleType:vehicleType,
+
+        fromDate:fromDate,
+
+        fromTime:fromTime,
+
+        toDate:toDate,
+
+        toTime:toTime,
+
+        latitude:userLat,
+
+        longitude:userLng
+    };
+
+    console.log(requestData);
+
+    fetch(API_BASE + "/api/search",{
+
+        method:"POST",
+
+        headers:{
+            "Content-Type":"application/json"
+        },
+
+        body:JSON.stringify(requestData)
+    })
+
+    .then(async res => {
+
+        if(!res.ok){
+
+            let error =
+            await res.text();
+
+            throw new Error(error);
+        }
+
+        return res.json();
+    })
+
+    .then(data => {
+
+        console.log(data);
+
+        // EMPTY
+        if(!data || data.length === 0){
+
+            document.getElementById("result")
+            .innerHTML = `
+
+            <div class="no-data">
+
+                No Parking Found
+
+            </div>
+            `;
+
+            return;
+        }
+
+        let html = `
+
+        <table class="table">
+
+        <tr>
+
+            <th>Location</th>
+
+            <th>Address</th>
+
+            <th>Vehicle</th>
+
+            <th>Price</th>
+
+           
+
+            <th>Distance</th>
+
+            <th>Status</th>
+
+            <th>Map</th>
+
+            <th>GPS</th>
+
+            <th>Request</th>
+
+        </tr>
+        `;
+
+        data.forEach(item => {
+
+            if(!item.parking){
+
+                return;
+            }
+
+            let p = item.parking;
+
+            // STATUS
+            let status = item.slotAvailable
+
+            ? `
+              <span class="available">
+                    Available
+              </span>
+              `
+
+            : `
+              <span class="booked">
+                    Parking Full
+              </span>
+              `;
+
+            // REQUEST BUTTON
+            let requestButton = item.slotAvailable
+
+            ? `
+              <button
+              onclick="openModal(${p.id})">
+
+                    Request
+
+              </button>
+              `
+
+            : `
+              <button
+              disabled
+              class="disabled-btn">
+
+                    Parking Full
+
+              </button>
+              `;
+
+            // MAP LINK
+            let mapLinkIcon = "-";
+
+            if(
+                    p.mapLink
+                    &&
+                    p.mapLink !== ""
+            ){
+
+                mapLinkIcon = `
+                <a href="${p.mapLink}"
+                   target="_blank">
+
+                    📍
+
+                </a>
+                `;
+            }
+
+            // GPS LINK
+            let gpsIcon = "-";
+
+            if(
+                    p.latitude
+                    &&
+                    p.longitude
+            ){
+
+                gpsIcon = `
+                <a href="https://maps.google.com?q=${p.latitude},${p.longitude}"
+                   target="_blank">
+
+                    🧭
+
+                </a>
+                `;
+            }
+
+            // CONTACT
+            let contact = `
+
+            <a href="tel:${p.mobile}">
+                📞
+            </a>
+
+            &nbsp;
+
+            <a href="https://wa.me/91${p.mobile}"
+               target="_blank">
+
+                💬
+
+            </a>
+
+            <br><br>
+
+            ${p.mobile || "-"}
+            `;
+
+            html += `
+
+            <tr>
+
+                <td>
+
+                    ${p.location || "-"}
+
+                </td>
+
+                <td>
+
+                    ${p.address || "-"}
+
+                </td>
+
+                <td>
+
+                    ${p.vehicleType || "-"}
+
+                </td>
+
+                <td style="
+                    color:green;
+                    font-weight:bold;
+                ">
+
+                    ₹ ${p.price || 0}
+
+                </td>
+
+            
+                <td>
+
+                    ${item.distance
+                    ? item.distance.toFixed(2)
+                    : 0}
+
+                    km
+
+                </td>
+
+                <td>
+
+                    ${status}
+
+                </td>
+
+                <td>
+
+                    ${mapLinkIcon}
+
+                </td>
+
+                <td>
+
+                    ${gpsIcon}
+
+                </td>
+
+                <td>
+
+                    ${requestButton}
+
+                </td>
+
+            </tr>
+            `;
+        });
+
+        html += `
+        </table>
+        `;
+
+        document.getElementById("result")
+        .innerHTML = html;
+    })
+
+    .catch(err => {
+
+        console.log(err);
+
+        document.getElementById("result")
+        .innerHTML = `
+
+        <div style="
+            background:white;
+            color:red;
+            padding:20px;
+            border-radius:10px;
+            margin-top:20px;
+            font-weight:bold;
+            text-align:center;
+        ">
+
+            Error Fetching Data
+
+            <br><br>
+
+            ${err.message}
+
+        </div>
+        `;
+    });
+}
+
+// 📂 OPEN MODAL
+function openModal(id){
+
+    selectedParkingId = id;
+
+    // GET SEARCH VALUES
+    let searchFromDate =
+    document.getElementById(
+        "searchFromDate"
+    ).value;
+
+    let searchFromTime =
+    document.getElementById(
+        "searchFromTime"
+    ).value;
+
+    let searchToDate =
+    document.getElementById(
+        "searchToDate"
+    ).value;
+
+    let searchToTime =
+    document.getElementById(
+        "searchToTime"
+    ).value;
+
+    // AUTO FILL MODAL
+    document.getElementById(
+        "modalFromDate"
+    ).value = searchFromDate;
+
+    document.getElementById(
+        "modalFromTime"
+    ).value = searchFromTime;
+
+    document.getElementById(
+        "modalToDate"
+    ).value = searchToDate;
+
+    document.getElementById(
+        "modalToTime"
+    ).value = searchToTime;
+
+    // OPEN MODAL
+    document.getElementById(
+        "requestModal"
+    ).style.display = "block";
+}
+
+// ❌ CLOSE MODAL
+function closeModal(){
+
+    document.getElementById("requestModal")
+    .style.display = "none";
+}
+
+// 📤 SUBMIT REQUEST
+function submitRequest(){
+
+    let fromDate =
+    document.getElementById("modalFromDate")
+    .value;
+
+    let fromTime =
+    document.getElementById("modalFromTime")
+    .value;
+
+    let toDate =
+    document.getElementById("modalToDate")
+    .value;
+
+    let toTime =
+    document.getElementById("modalToTime")
+    .value;
+
+    let requesterId =
+    sessionStorage.getItem("userId");
+
+    if(
+        !fromDate ||
+        !fromTime ||
+        !toDate ||
+        !toTime
+    ){
+
+        alert(
+            "Fill booking details"
+        );
+
+        return;
+    }
+
+    fetch(
+        API_BASE + "/api/request/create",
+        {
+
+        method:"POST",
+
+        headers:{
+            "Content-Type":"application/json"
+        },
+
+        body:JSON.stringify({
+
+            parkingId:selectedParkingId,
+
+            requesterId:requesterId,
+
+            fromDate:fromDate,
+
+            fromTime:fromTime,
+
+            toDate:toDate,
+
+            toTime:toTime
+        })
+    })
+
+    .then(res => res.json())
+
+    .then(data => {
+
+        alert(
+            "Request Sent Successfully"
+        );
+
+        closeModal();
+
+        // RESET
+        document.getElementById("modalFromDate")
+        .value = "";
+
+        document.getElementById("modalFromTime")
+        .value = "";
+
+        document.getElementById("modalToDate")
+        .value = "";
+
+        document.getElementById("modalToTime")
+        .value = "";
+
+        searchParking();
+    })
+
+    .catch(err => {
+
+        console.log(err);
+
+        alert(
+            "Request Failed"
+        );
+    });
+}
+
+</script>
+
+</body>
+
+</html>

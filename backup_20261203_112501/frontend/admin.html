@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NearMyPark Admin</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+<style>
+body { margin:0; background:#eef2f9; color:#333; }
+.navbar { background:linear-gradient(135deg,#1e3c72,#2a5298); color:#fff; padding:14px 24px;
+          display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; }
+.navbar h1 { margin:0; font-size:22px; }
+.navbar button { background:#fff; color:#2a5298; border:none; padding:9px 18px; border-radius:8px; cursor:pointer; font-weight:600; }
+.wrap { max-width:1150px; margin:22px auto; padding:0 16px; }
+.tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:18px; }
+.tabs button { padding:10px 20px; border:none; border-radius:8px; background:#fff; color:#2a5298; cursor:pointer; font-weight:600; box-shadow:0 2px 6px rgba(0,0,0,.08); }
+.tabs button.active { background:#2a5298; color:#fff; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:14px; }
+.stat { background:#fff; border-radius:12px; padding:18px; box-shadow:0 2px 8px rgba(0,0,0,.08); }
+.stat b { display:block; font-size:30px; color:#2a5298; }
+.stat span { font-size:13px; color:#666; }
+.panel { background:#fff; border-radius:12px; padding:16px; box-shadow:0 2px 8px rgba(0,0,0,.08); }
+.panel input { padding:9px 12px; border:1px solid #ccc; border-radius:8px; width:260px; max-width:100%; margin-bottom:12px; }
+.scroll { overflow-x:auto; }
+table { width:100%; border-collapse:collapse; font-size:14px; }
+th { background:#2a5298; color:#fff; text-align:left; padding:10px; white-space:nowrap; }
+td { padding:9px 10px; border-bottom:1px solid #eee; white-space:nowrap; }
+.tag { padding:3px 10px; border-radius:12px; font-size:12px; font-weight:600; background:#e8eefb; color:#2a5298; }
+.tag.bad { background:#fde8e8; color:#c62828; }
+.tag.good { background:#e6f6ea; color:#2e7d32; }
+.act { padding:6px 12px; border:none; border-radius:6px; cursor:pointer; color:#fff; font-size:13px; }
+.act.red { background:#d32f2f; } .act.green { background:#2e7d32; }
+.empty { color:#888; padding:16px 4px; }
+</style>
+</head>
+<body>
+<div class="navbar">
+    <h1>&#128737; NearMyPark Admin</h1>
+    <button onclick="Auth.logout()">&#128682; Logout</button>
+</div>
+<div class="wrap">
+    <div class="tabs" id="tabs"></div>
+    <div id="view"></div>
+</div>
+<script>
+var TABS = [["overview", "Overview"], ["users", "Users"], ["parkings", "Parkings"], ["requests", "Requests"]];
+var current = "overview";
+var cache = {};
+
+function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+        return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+}
+
+function api(path, method) {
+    return fetch(API_BASE + path, { method: method || "GET" }).then(function (res) {
+        return res.text().then(function (t) {
+            if (!res.ok) { throw new Error(t || "Error"); }
+            return t ? JSON.parse(t) : null;
+        });
+    });
+}
+
+function drawTabs() {
+    var h = "";
+    TABS.forEach(function (t) {
+        h += '<button class="' + (t[0] === current ? "active" : "") + '" onclick="show(\'' + t[0] + '\')">' + t[1] + "</button>";
+    });
+    document.getElementById("tabs").innerHTML = h;
+}
+
+function show(name) {
+    current = name;
+    window.__q = "";
+    drawTabs();
+    var view = document.getElementById("view");
+    view.innerHTML = '<div class="empty">Loading...</div>';
+    api("/api/admin/" + name).then(function (data) {
+        cache[name] = data;
+        draw(name);
+    }).catch(function (e) {
+        view.innerHTML = '<div class="empty">' + esc(e.message) + "</div>";
+    });
+}
+
+function tag(text, cls) { return '<span class="tag ' + (cls || "") + '">' + esc(text) + "</span>"; }
+
+function table(heads, rows) {
+    if (!rows.length) { return '<div class="empty">Nothing to show.</div>'; }
+    var h = '<div class="scroll"><table><tr>';
+    heads.forEach(function (x) { h += "<th>" + x + "</th>"; });
+    return h + "</tr>" + rows.join("") + "</table></div>";
+}
+
+function filterBox(name) {
+    return '<input id="q" placeholder="Search..." oninput="draw(\'' + name + '\')" value="' + esc(window.__q || "") + '">';
+}
+
+function matches(obj) {
+    var q = (document.getElementById("q") ? document.getElementById("q").value : (window.__q || "")).toLowerCase();
+    window.__q = q;
+    return !q || JSON.stringify(obj).toLowerCase().indexOf(q) !== -1;
+}
+
+function draw(name) {
+    var view = document.getElementById("view");
+    var data = cache[name];
+
+    if (name === "overview") {
+        var labels = [["users", "Total users"], ["drivers", "Drivers"], ["proprietors", "Proprietors"], ["blockedUsers", "Blocked users"],
+                      ["parkings", "Parkings listed"], ["requests", "Total requests"], ["pending", "Pending"], ["accepted", "Accepted"],
+                      ["rejected", "Rejected"], ["expired", "Expired"], ["cancelled", "Cancelled"]];
+        var h = '<div class="cards">';
+        labels.forEach(function (l) { h += '<div class="stat"><b>' + esc(data[l[0]]) + "</b><span>" + l[1] + "</span></div>"; });
+        view.innerHTML = h + "</div>";
+        return;
+    }
+
+    var rows = [];
+    var heads = [];
+    if (name === "users") {
+        heads = ["ID", "Name", "Email", "Mobile", "Role", "Parkings", "Status", "Action"];
+        data.filter(matches).forEach(function (u) {
+            var act = u.role === "ADMIN" ? "" :
+                (u.blocked ? '<button class="act green" onclick="setBlock(' + u.userId + ',false)">Unblock</button>'
+                           : '<button class="act red" onclick="setBlock(' + u.userId + ',true)">Block</button>');
+            rows.push("<tr><td>" + esc(u.userId) + "</td><td>" + esc(u.name) + "</td><td>" + esc(u.email) + "</td><td>" + esc(u.phone) +
+                "</td><td>" + tag(u.role) + "</td><td>" + esc(u.parkings) + "</td><td>" +
+                (u.blocked ? tag("Blocked", "bad") : tag("Active", "good")) + "</td><td>" + act + "</td></tr>");
+        });
+    } else if (name === "parkings") {
+        heads = ["ID", "Location", "Address", "Vehicle", "Price", "Owner", "Owner mobile", "Action"];
+        data.filter(matches).forEach(function (p) {
+            rows.push("<tr><td>" + esc(p.id) + "</td><td>" + esc(p.location) + "</td><td>" + esc(p.address) + "</td><td>" + esc(p.vehicleType) +
+                "</td><td>" + esc(p.price) + "</td><td>" + esc(p.ownerName) + "</td><td>" + esc(p.userId) +
+                '</td><td><button class="act red" onclick="removeParking(' + p.id + ')">Delete</button></td></tr>');
+        });
+    } else if (name === "requests") {
+        heads = ["ID", "Parking", "Driver", "Owner", "From", "To", "Status", "Reason"];
+        data.filter(matches).forEach(function (r) {
+            var cls = r.status === "ACCEPTED" ? "good" : (r.status === "PENDING" ? "" : "bad");
+            rows.push("<tr><td>" + esc(r.id) + "</td><td>" + esc(r.location) + "</td><td>" + esc(r.driverName) + " (" + esc(r.requesterId) +
+                ")</td><td>" + esc(r.ownerName) + "</td><td>" + esc(r.fromDate) + " " + esc(r.fromTime) + "</td><td>" + esc(r.toDate) + " " +
+                esc(r.toTime) + "</td><td>" + tag(r.status, cls) + "</td><td>" + esc(r.cancellationReason || "") + "</td></tr>");
+        });
+    }
+    view.innerHTML = '<div class="panel">' + filterBox(name) + table(heads, rows) + "</div>";
+    var q = document.getElementById("q");
+    if (q && window.__q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+}
+
+function setBlock(id, block) {
+    if (block && !confirm("Block this user? They will not be able to login.")) { return; }
+    api("/api/admin/users/" + id + (block ? "/block" : "/unblock"), "PUT").then(function () { show("users"); })
+        .catch(function (e) { alert(e.message); });
+}
+
+function removeParking(id) {
+    if (!confirm("Delete this parking? Its pending/accepted requests will be cancelled.")) { return; }
+    api("/api/admin/parkings/" + id, "DELETE").then(function () { show("parkings"); })
+        .catch(function (e) { alert(e.message); });
+}
+
+show("overview");
+</script>
+</body>
+</html>

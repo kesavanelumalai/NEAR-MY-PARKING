@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>Accepted Parkings</title>
+
+<style>
+
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:
+    linear-gradient(
+    135deg,
+    #1e3c72,
+    #2a5298
+    );
+}
+
+/* HEADER */
+.header{
+
+    background:white;
+
+    padding:20px;
+
+    text-align:center;
+
+    font-size:30px;
+
+    font-weight:bold;
+
+    color:#2a5298;
+}
+
+/* CONTAINER */
+.container{
+
+    width:95%;
+
+    margin:30px auto;
+
+    background:white;
+
+    border-radius:15px;
+
+    padding:20px;
+
+    box-shadow:
+    0 10px 25px rgba(0,0,0,0.3);
+}
+
+/* TABLE */
+table{
+
+    width:100%;
+
+    border-collapse:collapse;
+}
+
+th{
+
+    background:#2a5298;
+
+    color:white;
+
+    padding:12px;
+}
+
+td{
+
+    padding:12px;
+
+    text-align:center;
+
+    border-bottom:1px solid #ddd;
+}
+
+tr:hover{
+
+    background:#f5f5f5;
+}
+
+/* STATUS */
+.accepted{
+
+    color:green;
+
+    font-weight:bold;
+}
+
+/* BUTTON */
+.cancel{
+
+    background:red;
+
+    color:white;
+
+    border:none;
+
+    padding:8px 12px;
+
+    border-radius:5px;
+
+    cursor:pointer;
+}
+
+.cancel:hover{
+
+    background:darkred;
+}
+
+.no-data{
+
+    text-align:center;
+
+    font-size:22px;
+
+    color:#2a5298;
+
+    margin-top:30px;
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+
+<div class="header">
+
+✅ Accepted Parkings
+
+</div>
+
+<div class="container">
+
+<div id="acceptedTable"></div>
+
+</div>
+
+<script>
+
+let ownerId =
+sessionStorage.getItem("userId");
+
+fetch(
+API_BASE + "/api/request/owner/"
++ ownerId
+)
+
+.then(res=>res.json())
+
+.then(data=>{
+
+if(!data || data.length===0){
+
+document.getElementById(
+"acceptedTable"
+).innerHTML=`
+
+<div class="no-data">
+
+No Accepted Parkings
+
+</div>
+`;
+
+return;
+}
+
+let html=`
+
+<table>
+
+<tr>
+
+<th>Driver</th>
+
+<th>Location</th>
+
+<th>Address</th>
+
+<th>Vehicle</th>
+
+<th>Booking Date</th>
+
+<th>From</th>
+
+<th>To</th>
+
+<th>Status</th>
+
+<th>Contact</th>
+
+<th>Map</th>
+
+<th>Action</th>
+
+</tr>
+`;
+
+data.reverse();
+data.forEach(r=>{
+
+// ONLY ACCEPTED
+if(r.status !== "ACCEPTED"){
+    return;
+}
+
+// CURRENT DATE TIME
+let now =
+new Date();
+
+// BOOKING END DATE TIME
+let bookingEnd =
+new Date(
+    r.toDate + "T" + r.toTime
+);
+
+// SHOW ONLY UPCOMING
+if(now > bookingEnd){
+    return;
+}
+
+html+=`
+
+<tr>
+
+<td>
+
+${r.requesterId}
+
+</td>
+
+<td>
+
+${r.location || "-"}
+
+</td>
+
+<td>
+
+${r.address || "-"}
+
+</td>
+
+<td>
+
+${r.vehicleType || "-"}
+
+</td>
+
+<td>
+
+${r.bookingDate
+? r.bookingDate
+.replace("T","<br>")
+: "-"}
+
+</td>
+
+<td>
+
+${r.fromDate}
+
+<br>
+
+${r.fromTime}
+
+</td>
+
+<td>
+
+${r.toDate}
+
+<br>
+
+${r.toTime}
+
+</td>
+
+<td class="accepted">
+
+Upcoming Booking
+
+</td>
+
+<td>
+
+<a href="tel:${r.requesterId}">
+
+📞 ${r.requesterId}
+
+</a>
+
+<br><br>
+
+<a href="https://wa.me/91${r.requesterId}"
+target="_blank">
+
+💬 WhatsApp
+
+</a>
+
+</td>
+
+<td>
+
+${r.mapLink
+
+? `
+<a href="${r.mapLink}"
+target="_blank">
+
+📍 Open
+
+</a>
+`
+
+: "-"}
+
+</td>
+
+<td>
+
+<button
+class="cancel"
+onclick="ownerCancel(${r.id})">
+
+Cancel
+
+</button>
+
+</td>
+
+</tr>
+`;
+});
+
+html+=`
+</table>
+`;
+
+document.getElementById(
+"acceptedTable"
+).innerHTML=html;
+
+});
+
+// OWNER CANCEL
+function ownerCancel(id){
+
+if(
+!confirm(
+"Cancel this booking?"
+)
+){
+return;
+}
+
+fetch(
+API_BASE + "/api/request/owner-cancel/"
++ id,
+{
+method:"PUT"
+}
+)
+.then(()=>{
+
+alert(
+"Booking Cancelled"
+);
+
+location.reload();
+
+});
+
+}
+
+</script>
+
+</body>
+
+</html>

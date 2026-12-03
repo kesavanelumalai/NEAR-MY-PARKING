@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>Parking Requests</title>
+
+<style>
+
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:
+    linear-gradient(
+    135deg,
+    #1e3c72,
+    #2a5298
+    );
+}
+
+/* HEADER */
+.header{
+
+    background:white;
+
+    padding:20px;
+
+    text-align:center;
+
+    font-size:30px;
+
+    font-weight:bold;
+
+    color:#2a5298;
+}
+
+/* CONTAINER */
+.container{
+
+    width:90%;
+
+    margin:40px auto;
+
+    display:flex;
+
+    justify-content:center;
+
+    gap:40px;
+
+    flex-wrap:wrap;
+}
+
+/* CARD */
+.card{
+
+    width:300px;
+
+    background:white;
+
+    border-radius:20px;
+
+    padding:30px;
+
+    text-align:center;
+
+    box-shadow:
+    0 10px 25px rgba(0,0,0,0.3);
+
+    transition:0.3s;
+
+    cursor:pointer;
+}
+
+.card:hover{
+
+    transform:translateY(-8px);
+}
+
+/* ICON */
+.icon{
+
+    font-size:70px;
+
+    margin-bottom:20px;
+}
+
+/* TITLE */
+.card h2{
+
+    color:#2a5298;
+}
+
+/* BUTTON */
+.btn{
+
+    margin-top:20px;
+
+    padding:12px 20px;
+
+    border:none;
+
+    border-radius:10px;
+
+    background:#2a5298;
+
+    color:white;
+
+    cursor:pointer;
+
+    font-size:16px;
+}
+
+.btn:hover{
+
+    background:#1d3d75;
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+</head>
+
+<body>
+
+<div class="header">
+
+My Parking Requests
+
+</div>
+
+<div class="container">
+
+    <!-- PENDING -->
+    <div
+    class="card"
+    onclick="openPage(
+    'pending-requests.html'
+    )">
+
+        <div class="icon"><i class="fa-solid fa-hourglass-half"></i></div>
+
+        <h2>
+            Pending Requests
+        </h2>
+
+        <p>
+
+            View new incoming
+            parking requests
+            and pending approvals.
+
+        </p>
+
+        <button class="btn">
+
+            Open
+
+        </button>
+
+    </div>
+
+    <!-- ACCEPTED -->
+    <div
+    class="card"
+    onclick="openPage(
+    'accepted-parkings.html'
+    )">
+
+        <div class="icon"><i class="fa-solid fa-circle-check"></i></div>
+
+        <h2>
+            Accepted Parkings
+        </h2>
+
+        <p>
+
+            View upcoming
+            booked parking slots
+            and accepted requests.
+
+        </p>
+
+        <button class="btn">
+
+            Open
+
+        </button>
+
+    </div>
+
+    <!-- HISTORY -->
+    <div
+    class="card"
+    onclick="openPage(
+    'parking-history.html'
+    )">
+
+        <div class="icon"><i class="fa-solid fa-clock-rotate-left"></i></div>
+
+        <h2>
+            History
+        </h2>
+
+        <p>
+
+            View completed,
+            cancelled,
+            rejected,
+            and expired bookings.
+
+        </p>
+
+        <button class="btn">
+
+            Open
+
+        </button>
+
+    </div>
+
+</div>
+
+<script>
+
+function openPage(page){
+
+    window.location.href =
+    page;
+}
+
+</script>
+
+</body>
+
+</html>

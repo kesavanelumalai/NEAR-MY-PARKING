@@ -1,0 +1,9 @@
+/* ONE place to change the font and icon style of the whole website. */
+:root { --app-font: 'Inter', 'Segoe UI', Arial, sans-serif; }
+
+body, input, button, select, textarea, table, th, td {
+    font-family: var(--app-font) !important;
+}
+.card .icon, .card .icon i { font-size: 44px; color: #2a5298; }
+.door i { display: block; font-size: 30px; margin-bottom: 10px; }
+.navbar { box-sizing: border-box; }

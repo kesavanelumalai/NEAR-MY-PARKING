@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>Pending Requests</title>
+
+<style>
+
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:
+    linear-gradient(
+    135deg,
+    #1e3c72,
+    #2a5298
+    );
+}
+
+.header{
+
+    background:white;
+
+    padding:20px;
+
+    text-align:center;
+
+    font-size:28px;
+
+    font-weight:bold;
+
+    color:#2a5298;
+}
+
+.container{
+
+    width:95%;
+
+    margin:30px auto;
+
+    background:white;
+
+    border-radius:15px;
+
+    padding:20px;
+}
+
+table{
+
+    width:100%;
+
+    border-collapse:collapse;
+}
+
+th{
+
+    background:#2a5298;
+
+    color:white;
+
+    padding:12px;
+}
+
+td{
+
+    padding:12px;
+
+    text-align:center;
+
+    border-bottom:1px solid #ddd;
+}
+
+.accept{
+
+    background:green;
+
+    color:white;
+
+    border:none;
+
+    padding:8px 12px;
+
+    border-radius:5px;
+}
+
+.reject{
+
+    background:red;
+
+    color:white;
+
+    border:none;
+
+    padding:8px 12px;
+
+    border-radius:5px;
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+
+<div class="header">
+
+⏳ Pending Requests
+
+</div>
+
+<div class="container">
+
+<div id="tableData"></div>
+
+</div>
+
+<script>
+
+let ownerId =
+localStorage.getItem("userId");
+
+fetch(
+API_BASE + "/api/request/owner/"
++ ownerId
+)
+
+.then(res=>res.json())
+
+.then(data=>{
+
+let html=`
+
+<table>
+
+<tr>
+
+<th>Driver</th>
+
+<th>Location</th>
+
+<th>Vehicle</th>
+
+<th>Booking Date</th>
+
+<th>From</th>
+
+<th>To</th>
+
+<th>Status</th>
+
+<th>Action</th>
+
+</tr>
+`;
+
+data.reverse();
+data.forEach(r=>{
+
+if(r.status!=="PENDING"){
+    return;
+}
+
+html+=`
+
+<tr>
+
+<td>
+
+🔒 Hidden Until Acceptance
+
+</td>
+
+<td>
+
+${r.location || "-"}
+
+</td>
+
+<td>
+
+${r.vehicleType || "-"}
+
+</td>
+
+<td>
+
+${r.bookingDate
+? r.bookingDate
+.replace("T","<br>")
+: "-"}
+
+</td>
+
+<td>
+
+${r.fromDate}
+
+<br>
+
+${r.fromTime}
+
+</td>
+
+<td>
+
+${r.toDate}
+
+<br>
+
+${r.toTime}
+
+</td>
+
+<td>
+
+${r.status}
+
+</td>
+
+<td>
+
+<button
+class="accept"
+onclick="accept(${r.id})">
+
+Accept
+
+</button>
+
+<button
+class="reject"
+onclick="reject(${r.id})">
+
+Reject
+
+</button>
+
+</td>
+
+</tr>
+`;
+});
+
+html+=`
+</table>
+`;
+
+document.getElementById(
+"tableData"
+).innerHTML=html;
+
+});
+
+function accept(id){
+
+fetch(
+API_BASE + "/api/request/accept/"
++ id,
+{
+method:"PUT"
+}
+)
+.then(async res=>{
+if(!res.ok){
+alert(await res.text());
+}else{
+alert("Accepted");
+}
+location.reload();
+});
+
+}
+
+function reject(id){
+
+fetch(
+API_BASE + "/api/request/reject/"
++ id,
+{
+method:"PUT"
+}
+)
+.then(()=>{
+alert("Rejected");
+location.reload();
+});
+
+}
+
+</script>
+
+</body>
+
+</html>

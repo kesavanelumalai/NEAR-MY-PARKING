@@ -1,0 +1,17 @@
+* { box-sizing:border-box; }
+body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; background:linear-gradient(135deg,#1e3c72,#2a5298); color:#333; }
+.box { width:100%; max-width:380px; background:#fff; border-radius:14px; padding:28px; text-align:center; }
+.wide { max-width:640px; }
+h1 { margin:0 0 4px; color:#2a5298; font-size:26px; }
+p { color:#666; font-size:14px; }
+.doors { display:flex; gap:16px; flex-wrap:wrap; margin-top:20px; }
+.door { flex:1; min-width:220px; border:2px solid #2a5298; border-radius:12px; padding:22px; text-decoration:none; color:#2a5298; }
+.door:hover { background:#eef3ff; }
+.door b { display:block; font-size:18px; }
+.door span { font-size:13px; color:#666; }
+input[type=text], input[type=password], input[type=email] { width:100%; padding:11px; margin:6px 0; border:1px solid #ccc; border-radius:8px; }
+button { width:100%; padding:12px; margin-top:10px; border:0; border-radius:8px; background:#2a5298; color:#fff; cursor:pointer; font-size:15px; }
+.msg { color:#c62828; font-size:13px; min-height:18px; margin-top:8px; }
+.links { font-size:13px; margin-top:12px; }
+.links a { color:#2a5298; margin:0 6px; }
+.agree { display:block; font-size:13px; margin-top:6px; }

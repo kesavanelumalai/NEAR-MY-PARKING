@@ -1,0 +1,7 @@
+/* ONE place to change the font of the whole website.
+   To use another Google font: change the name here AND in the <link> font URL of the pages. */
+:root { --app-font: 'Poppins', 'Segoe UI', Arial, sans-serif; }
+
+body, input, button, select, textarea, table, th, td {
+    font-family: var(--app-font) !important;
+}

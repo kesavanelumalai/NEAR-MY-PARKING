@@ -1,0 +1,6066 @@
+﻿
+===== FILE: backend_py\admin.py =====
+from fastapi import APIRouter, Depends
+from fastapi.responses import PlainTextResponse
+from sqlalchemy.orm import Session
+
+from database import get_db
+from models import User, Parking, ParkingRequest
+from security import require_roles, current_user
+
+router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_roles("ADMIN"))])
+
+
+def _err(status, msg):
+    return PlainTextResponse(msg, status_code=status)
+
+
+@router.get("/stats")
+def stats(db: Session = Depends(get_db)):
+    users = db.query(User).all()
+    reqs = db.query(ParkingRequest).all()
+
+    def n(*statuses):
+        return sum(1 for r in reqs if r.status in statuses)
+
+    return {
+        "users": len(users),
+        "drivers": sum(1 for u in users if u.role == "DRIVER"),
+        "proprietors": sum(1 for u in users if u.role == "PROPRIETOR"),
+        "blockedUsers": sum(1 for u in users if u.blocked),
+        "parkings": db.query(Parking).count(),
+        "requests": len(reqs),
+        "pending": n("PENDING"),
+        "accepted": n("ACCEPTED"),
+        "rejected": n("REJECTED"),
+        "expired": n("EXPIRED"),
+        "cancelled": n("CANCELLED_BY_DRIVER", "CANCELLED_BY_OWNER"),
+    }
+
+
+@router.get("/users")
+def users(db: Session = Depends(get_db)):
+    counts = {}
+    for p in db.query(Parking).all():
+        counts[p.user_id] = counts.get(p.user_id, 0) + 1
+    out = []
+    for u in db.query(User).order_by(User.user_id).all():
+        d = u.to_admin_dict()
+        d["parkings"] = counts.get(u.phone, 0)
+        out.append(d)
+    return out
+
+
+def _set_blocked(uid, value, db, admin):
+    u = db.get(User, uid)
+    if not u:
+        return _err(404, "User not found")
+    if u.role == "ADMIN":
+        return _err(400, "An admin account cannot be blocked")
+    u.blocked = value
+    db.commit()
+    return u.to_admin_dict()
+
+
+@router.put("/users/{uid}/block")
+def block(uid: int, db: Session = Depends(get_db), admin: User = Depends(current_user)):
+    return _set_blocked(uid, True, db, admin)
+
+
+@router.put("/users/{uid}/unblock")
+def unblock(uid: int, db: Session = Depends(get_db), admin: User = Depends(current_user)):
+    return _set_blocked(uid, False, db, admin)
+
+
+@router.get("/parkings")
+def parkings(db: Session = Depends(get_db)):
+    names = {u.phone: u.name for u in db.query(User).all()}
+    out = []
+    for p in db.query(Parking).order_by(Parking.id).all():
+        d = p.to_dict()
+        d["ownerName"] = names.get(p.user_id, "-")
+        out.append(d)
+    return out
+
+
+@router.delete("/parkings/{pid}")
+def delete_parking(pid: int, db: Session = Depends(get_db)):
+    p = db.get(Parking, pid)
+    if not p:
+        return _err(404, "Parking not found")
+    for r in db.query(ParkingRequest).filter(ParkingRequest.parking_id == pid,
+                                             ParkingRequest.status.in_(["PENDING", "ACCEPTED"])).all():
+        r.status = "CANCELLED_BY_OWNER"
+        r.cancellation_reason = "Listing removed by admin"
+    db.delete(p)
+    db.commit()
+    return {"deleted": pid}
+
+
+@router.get("/requests")
+def requests(db: Session = Depends(get_db)):
+    names = {u.phone: u.name for u in db.query(User).all()}
+    locs = {p.id: p.location for p in db.query(Parking).all()}
+    out = []
+    for r in db.query(ParkingRequest).order_by(ParkingRequest.id.desc()).all():
+        d = r.to_dict()
+        d["location"] = locs.get(r.parking_id, "(removed)")
+        d["driverName"] = names.get(r.requester_id, "-")
+        d["ownerName"] = names.get(r.owner_id, "-")
+        out.append(d)
+    return out
+
+
+===== FILE: backend_py\create_admin.py =====
+"""Create (or promote) the admin account.  Run:  python create_admin.py"""
+import getpass
+
+import services
+from database import Base, engine, SessionLocal
+from models import User
+import migrate
+
+Base.metadata.create_all(engine)
+migrate.run()
+
+name = input("Admin name: ").strip()
+email = input("Admin email: ").strip().lower()
+phone = input("Admin mobile: ").strip()
+password = getpass.getpass("Admin password (typing is hidden): ")
+
+if not (name and email and phone and password):
+    raise SystemExit("All fields are required.")
+
+db = SessionLocal()
+u = db.query(User).filter(User.email == email).first()
+if u:
+    u.role = "ADMIN"
+    u.password = services.hash_password(password)
+    print("Existing user promoted to ADMIN and password updated.")
+else:
+    if db.query(User).filter(User.phone == phone).first():
+        raise SystemExit("That mobile number already belongs to another account.")
+    db.add(User(name=name, email=email, phone=phone,
+                password=services.hash_password(password), role="ADMIN"))
+    print("Admin account created.")
+db.commit()
+db.close()
+print("Done. Login with " + email)
+
+
+===== FILE: backend_py\database.py =====
+import os
+from dotenv import load_dotenv
+from sqlalchemy import create_engine
+from sqlalchemy.engine import URL
+from sqlalchemy.orm import sessionmaker, DeclarativeBase
+
+load_dotenv()
+
+# Set DB_URL only for special cases (e.g. testing). Normally the DB_* values are used.
+_custom = os.getenv("DB_URL")
+
+if _custom:
+    DATABASE_URL = _custom
+else:
+    # URL.create safely handles special characters (like @) in the password
+    DATABASE_URL = URL.create(
+        "mysql+pymysql",
+        username=os.getenv("DB_USERNAME", "root"),
+        password=os.getenv("DB_PASSWORD", ""),
+        host=os.getenv("DB_HOST", "localhost"),
+        port=int(os.getenv("DB_PORT", "3306")),
+        database=os.getenv("DB_NAME", "nearmypark"),
+    )
+
+engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+SessionLocal = sessionmaker(bind=engine, autoflush=False)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+===== FILE: backend_py\main.py =====
+import os
+from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import Optional
+
+from fastapi import FastAPI, Depends, Body
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, PlainTextResponse
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+import admin
+import migrate
+import security
+import services
+from database import Base, engine, get_db, SessionLocal
+from models import User, Parking, ParkingRequest
+from security import require_roles
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Base.metadata.create_all(engine)          # creates missing tables only
+    migrate.run()                             # adds new columns / fixes old roles
+    services.start_expiry_worker(SessionLocal)
+    yield
+
+
+app = FastAPI(title="NearMyPark API", lifespan=lifespan)
+app.include_router(admin.router)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def plain_errors(request, exc):
+    # send errors as plain text so the website can show them directly
+    return PlainTextResponse(str(exc.detail), status_code=exc.status_code)
+
+
+# Any localhost / 127.0.0.1 port is allowed. For a real domain later, set CORS_ORIGINS=https://yoursite.com
+_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_origins,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def err(status: int, msg: str):
+    return PlainTextResponse(msg, status_code=status)
+
+
+def blank(s) -> bool:
+    return s is None or str(s).strip() == ""
+
+
+DRIVER = require_roles("DRIVER")
+OWNER = require_roles("PROPRIETOR")
+
+
+# =====================================================================
+# AUTH   /api/auth
+# =====================================================================
+
+@app.post("/api/auth/register")
+def register(body: dict = Body(...), db: Session = Depends(get_db)):
+    name, email, phone, password = (body.get(k) for k in ("name", "email", "phone", "password"))
+    if any(blank(v) for v in (name, email, phone, password)):
+        return err(400, "All fields are required")
+
+    email, phone, name = email.strip().lower(), phone.strip(), name.strip()
+
+    if db.query(User).filter(User.email == email).first():
+        return err(409, "Email already registered")
+    if db.query(User).filter(User.phone == phone).first():
+        return err(409, "Mobile number already registered")
+
+    role = str(body.get("role") or "DRIVER").strip().upper()
+    if role not in ("DRIVER", "PROPRIETOR"):      # ADMIN can never be chosen here
+        return err(400, "Invalid role")
+
+    user = User(name=name, email=email, phone=phone,
+                password=services.hash_password(password), role=role)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user.to_dict()
+
+
+@app.post("/api/auth/login")
+def login(body: dict = Body(...), db: Session = Depends(get_db)):
+    email, phone, password = body.get("email"), body.get("phone"), body.get("password")
+    bad = err(401, "Invalid email/mobile or password")
+
+    if not blank(email):
+        user = db.query(User).filter(User.email == email.strip().lower()).first()
+    elif not blank(phone):
+        user = db.query(User).filter(User.phone == phone.strip()).first()
+    else:
+        return bad
+
+    if not user or not user.password or password is None:
+        return bad
+
+    if services.is_hashed(user.password):
+        ok = services.check_hash(password, user.password)
+    else:
+        # old plain-text account: accept once, then upgrade to a hash
+        ok = user.password == password
+        if ok:
+            user.password = services.hash_password(password)
+            db.commit()
+
+    if not ok:
+        return bad
+    if user.blocked:
+        return err(403, "Your account is blocked. Please contact the admin")
+    return dict(user.to_dict(), token=security.make_token(user))
+
+
+@app.post("/api/auth/send-otp")
+def send_otp(body: dict = Body(...), db: Session = Depends(get_db)):
+    email = body.get("email")
+    if blank(email):
+        return err(400, "Email is required")
+    email = email.strip().lower()
+    if not db.query(User).filter(User.email == email).first():
+        return err(404, "No account found with this email")
+
+    otp = services.generate_otp(email)
+    try:
+        services.send_otp_email(email, otp)
+    except Exception as e:
+        print("Mail error:", e)
+        services.clear_otp(email)
+        return err(500, "Could not send email. Check mail settings.")
+    return PlainTextResponse("OTP sent")
+
+
+@app.post("/api/auth/verify-otp")
+def verify_otp(body: dict = Body(...)):
+    email = body.get("email")
+    if blank(email) or not services.verify_otp(email.strip(), body.get("otp")):
+        return err(400, "Invalid or expired OTP")
+    return PlainTextResponse("Verified")
+
+
+@app.post("/api/auth/reset-password")
+def reset_password(body: dict = Body(...), db: Session = Depends(get_db)):
+    email, password = body.get("email"), body.get("password")
+    if blank(email) or blank(password):
+        return err(400, "Email and new password are required")
+    email = email.strip().lower()
+    if not services.is_otp_verified(email):
+        return err(403, "OTP not verified or expired")
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        return err(404, "User not found")
+    user.password = services.hash_password(password)
+    db.commit()
+    services.clear_otp(email)
+    return PlainTextResponse("Password reset successful")
+
+
+# =====================================================================
+# PARKING   /api/parking
+# =====================================================================
+
+class ParkingIn(BaseModel):
+    location: Optional[str] = None
+    address: Optional[str] = None
+    vehicleType: Optional[str] = None
+    mobile: Optional[str] = None
+    alternateMobile: Optional[str] = None
+    price: Optional[float] = 0
+    userId: Optional[str] = None
+    mapLink: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+
+
+@app.post("/api/parking/add")
+def add_parking(p: ParkingIn, db: Session = Depends(get_db), me: User = Depends(OWNER)):
+    row = Parking(location=p.location, address=p.address, vehicle_type=p.vehicleType,
+                  mobile=p.mobile, alternate_mobile=p.alternateMobile, price=p.price or 0,
+                  user_id=me.phone, map_link=p.mapLink,
+                  latitude=p.latitude, longitude=p.longitude, booked=False)
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row.to_dict()
+
+
+@app.get("/api/parking/my/{user_id}")
+def my_parkings(user_id: str, db: Session = Depends(get_db), me: User = Depends(OWNER)):
+    if user_id != me.phone:
+        return err(403, "You can only see your own parkings")
+    return [p.to_dict() for p in db.query(Parking).filter(Parking.user_id == user_id).all()]
+
+
+@app.put("/api/parking/status/{pid}")
+def parking_status(pid: int, body: dict = Body(...), db: Session = Depends(get_db),
+                   me: User = Depends(OWNER)):
+    p = db.get(Parking, pid)
+    if not p:
+        return err(404, "Parking not found")
+    if p.user_id != me.phone:
+        return err(403, "This parking is not yours")
+    p.booked = bool(body.get("booked"))
+    db.commit()
+    return p.to_dict()
+
+
+# =====================================================================
+# REQUESTS   /api/request
+# =====================================================================
+
+def request_dto(r: ParkingRequest, p: Optional[Parking]) -> dict:
+    d = {
+        "id": r.id, "parkingId": r.parking_id, "requesterId": r.requester_id,
+        "status": r.status,
+        "bookingDate": r.created_at.isoformat() if r.created_at else "-",
+        "cancellationReason": r.cancellation_reason,
+        "fromDate": r.from_date, "fromTime": r.from_time,
+        "toDate": r.to_date, "toTime": r.to_time,
+        "location": None, "address": None, "vehicleType": None, "mapLink": None,
+        "mobile": None, "price": None, "latitude": None, "longitude": None,
+        "parking": None, "distance": None, "slotAvailable": False,
+    }
+    if p:
+        d.update(location=p.location, address=p.address, vehicleType=p.vehicle_type,
+                 mapLink=p.map_link, mobile=p.mobile, price=p.price,
+                 latitude=p.latitude, longitude=p.longitude)
+    return d
+
+
+@app.post("/api/request/create")
+def create_request(body: dict = Body(...), db: Session = Depends(get_db), me: User = Depends(DRIVER)):
+    try:
+        parking_id = int(body.get("parkingId"))
+    except (TypeError, ValueError):
+        return err(400, "parkingId is required")
+    p = db.get(Parking, parking_id)
+    if not p:
+        return err(404, "Parking not found")
+
+    r = ParkingRequest(parking_id=parking_id, owner_id=p.user_id,
+                       requester_id=me.phone, status="PENDING",
+                       created_at=datetime.now(),
+                       from_date=body.get("fromDate"), from_time=body.get("fromTime"),
+                       to_date=body.get("toDate"), to_time=body.get("toTime"))
+    db.add(r)
+    db.commit()
+    db.refresh(r)
+    return r.to_dict()
+
+
+@app.get("/api/request/owner/{owner_id}")
+def owner_requests(owner_id: str, db: Session = Depends(get_db), me: User = Depends(OWNER)):
+    if owner_id != me.phone:
+        return err(403, "You can only see your own requests")
+    rows = db.query(ParkingRequest).filter(ParkingRequest.owner_id == owner_id).all()
+    return [request_dto(r, db.get(Parking, r.parking_id)) for r in rows]
+
+
+@app.get("/api/request/user/{user_id}")
+def user_requests(user_id: str, db: Session = Depends(get_db), me: User = Depends(DRIVER)):
+    if user_id != me.phone:
+        return err(403, "You can only see your own requests")
+    rows = db.query(ParkingRequest).filter(ParkingRequest.requester_id == user_id).all()
+    return [request_dto(r, db.get(Parking, r.parking_id)) for r in rows]
+
+
+@app.put("/api/request/accept/{rid}")
+def accept(rid: int, db: Session = Depends(get_db), me: User = Depends(OWNER)):
+    r = db.get(ParkingRequest, rid)
+    if not r:
+        return err(404, "Request not found")
+    if r.owner_id != me.phone:
+        return err(403, "This request is not for your parking")
+    if r.status != "PENDING":
+        return err(409, f"This request is no longer pending ({r.status})")
+
+    try:
+        new_from = services.parse_dt(r.from_date, r.from_time)
+        new_to = services.parse_dt(r.to_date, r.to_time)
+        accepted = db.query(ParkingRequest).filter(
+            ParkingRequest.parking_id == r.parking_id,
+            ParkingRequest.status == "ACCEPTED").all()
+        for b in accepted:
+            if None in (b.from_date, b.from_time, b.to_date, b.to_time):
+                continue
+            b_from = services.parse_dt(b.from_date, b.from_time)
+            b_to = services.parse_dt(b.to_date, b.to_time)
+            if new_from < b_to and new_to > b_from:
+                return err(409, "Slot already booked for this time by another accepted request")
+    except Exception:
+        return err(400, "Request has invalid date/time")
+
+    r.status = "ACCEPTED"
+    db.commit()
+    return r.to_dict()
+
+
+def _set_status(db, rid, status, me, as_owner, reason=None):
+    r = db.get(ParkingRequest, rid)
+    if not r:
+        return err(404, "Request not found")
+    if (r.owner_id if as_owner else r.requester_id) != me.phone:
+        return err(403, "This request does not belong to you")
+    r.status = status
+    if reason is not None:
+        r.cancellation_reason = reason
+    db.commit()
+    return r.to_dict()
+
+
+@app.put("/api/request/reject/{rid}")
+def reject(rid: int, db: Session = Depends(get_db), me: User = Depends(OWNER)):
+    return _set_status(db, rid, "REJECTED", me, True)
+
+
+@app.put("/api/request/cancel/{rid}")
+def cancel(rid: int, body: dict = Body(default={}), db: Session = Depends(get_db),
+           me: User = Depends(DRIVER)):
+    return _set_status(db, rid, "CANCELLED_BY_DRIVER", me, False, body.get("reason"))
+
+
+@app.put("/api/request/owner-cancel/{rid}")
+def owner_cancel(rid: int, db: Session = Depends(get_db), me: User = Depends(OWNER)):
+    return _set_status(db, rid, "CANCELLED_BY_OWNER", me, True)
+
+
+@app.get("/api/request/pending-count/{owner_id}")
+def pending_count(owner_id: str, db: Session = Depends(get_db), me: User = Depends(OWNER)):
+    if owner_id != me.phone:
+        return err(403, "Not allowed")
+    return db.query(ParkingRequest).filter(
+        ParkingRequest.owner_id == owner_id, ParkingRequest.status == "PENDING").count()
+
+
+# =====================================================================
+# SEARCH   /api/search
+# =====================================================================
+
+class SearchIn(BaseModel):
+    location: Optional[str] = None
+    address: Optional[str] = None
+    vehicleType: Optional[str] = None
+    fromDate: Optional[str] = None
+    fromTime: Optional[str] = None
+    toDate: Optional[str] = None
+    toTime: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+
+
+@app.post("/api/search")
+def search(req: SearchIn, db: Session = Depends(get_db), me: User = Depends(DRIVER)):
+    try:
+        s_from = services.parse_dt(req.fromDate, req.fromTime)
+        s_to = services.parse_dt(req.toDate, req.toTime)
+    except Exception:
+        return []
+
+    result = []
+    now = datetime.now()
+
+    for p in db.query(Parking).all():
+        if not p.vehicle_type or not req.vehicleType:
+            continue
+        if p.vehicle_type.lower() != req.vehicleType.lower():
+            continue
+
+        match = False
+        if not blank(req.location) and p.location and req.location.lower() in p.location.lower():
+            match = True
+        if not blank(req.address) and p.address and req.address.lower() in p.address.lower():
+            match = True
+        if not match:
+            continue
+
+        slot_available = True
+        accepted = db.query(ParkingRequest).filter(
+            ParkingRequest.parking_id == p.id, ParkingRequest.status == "ACCEPTED").all()
+        for b in accepted:
+            if None in (b.from_date, b.from_time, b.to_date, b.to_time):
+                continue
+            try:
+                b_from = services.parse_dt(b.from_date, b.from_time)
+                b_to = services.parse_dt(b.to_date, b.to_time)
+            except Exception:
+                continue
+            if now > b_to:
+                continue
+            if s_from < b_to and s_to > b_from:
+                slot_available = False
+                break
+
+        distance = 0
+        if None not in (req.latitude, req.longitude, p.latitude, p.longitude):
+            distance = services.haversine(req.latitude, req.longitude, p.latitude, p.longitude)
+
+        result.append({"parking": p.to_dict(), "distance": distance, "slotAvailable": slot_available})
+
+    return result
+
+
+@app.get("/")
+def home():
+    return {"app": "NearMyPark API", "status": "running", "docs": "/docs"}
+
+
+===== FILE: backend_py\migrate.py =====
+"""Runs at every start. Safe to run many times."""
+from sqlalchemy import inspect, text
+
+from database import engine, SessionLocal
+from models import User, Parking
+
+
+def run():
+    cols = [c["name"] for c in inspect(engine).get_columns("users")]
+    if "blocked" not in cols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE users ADD COLUMN blocked INTEGER DEFAULT 0"))
+        print("Migration: added column users.blocked")
+
+    db = SessionLocal()
+    try:
+        owners = {p.user_id for p in db.query(Parking).all() if p.user_id}
+        for u in db.query(User).all():
+            if not u.role:
+                u.role = "DRIVER"
+            # old data: everybody was DRIVER. Anyone who already posted a parking becomes PROPRIETOR.
+            if u.role == "DRIVER" and u.phone in owners:
+                u.role = "PROPRIETOR"
+                print("Migration: " + str(u.name) + " is now PROPRIETOR (already owns parkings)")
+        db.commit()
+    finally:
+        db.close()
+
+
+===== FILE: backend_py\models.py =====
+"""
+Tables match the ones the Java app created (users, parking, parking_request),
+so your existing MySQL data keeps working.
+JSON keys are camelCase because the frontend expects them.
+"""
+from typing import Optional
+from datetime import datetime
+from sqlalchemy import BigInteger, Integer, String, DateTime, Double, TypeDecorator
+from sqlalchemy.orm import Mapped, mapped_column
+from database import Base
+
+BigId = BigInteger().with_variant(Integer, "sqlite")
+
+
+class BitBool(TypeDecorator):
+    """MySQL BIT(1)/TINYINT booleans (as made by Java) come back as bytes from PyMySQL."""
+    impl = Integer
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        return None if value is None else int(bool(value))
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return None
+        if isinstance(value, (bytes, bytearray)):
+            return int.from_bytes(value, "big") != 0
+        return bool(value)
+
+
+class User(Base):
+    __tablename__ = "users"
+    user_id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    name: Mapped[Optional[str]] = mapped_column(String(255))
+    email: Mapped[Optional[str]] = mapped_column(String(255))
+    phone: Mapped[Optional[str]] = mapped_column(String(255))
+    password: Mapped[Optional[str]] = mapped_column(String(255))
+    role: Mapped[Optional[str]] = mapped_column(String(255))
+    blocked: Mapped[Optional[bool]] = mapped_column(BitBool, default=False)
+
+    def to_dict(self):  # password is never sent to the browser
+        return {"userId": self.user_id, "name": self.name, "email": self.email,
+                "phone": self.phone, "role": self.role}
+
+    def to_admin_dict(self):
+        d = self.to_dict()
+        d["blocked"] = bool(self.blocked)
+        return d
+
+
+class Parking(Base):
+    __tablename__ = "parking"
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    location: Mapped[Optional[str]] = mapped_column(String(255))
+    address: Mapped[Optional[str]] = mapped_column(String(255))
+    vehicle_type: Mapped[Optional[str]] = mapped_column(String(255))
+    mobile: Mapped[Optional[str]] = mapped_column(String(255))
+    alternate_mobile: Mapped[Optional[str]] = mapped_column(String(255))
+    price: Mapped[float] = mapped_column(Double, default=0)
+    user_id: Mapped[Optional[str]] = mapped_column(String(255))
+    map_link: Mapped[Optional[str]] = mapped_column(String(255))
+    latitude: Mapped[Optional[float]] = mapped_column(Double)
+    longitude: Mapped[Optional[float]] = mapped_column(Double)
+    booked: Mapped[bool] = mapped_column(BitBool, default=False)
+
+    def to_dict(self):
+        return {"id": self.id, "location": self.location, "address": self.address,
+                "vehicleType": self.vehicle_type, "mobile": self.mobile,
+                "alternateMobile": self.alternate_mobile, "price": self.price,
+                "userId": self.user_id, "mapLink": self.map_link,
+                "latitude": self.latitude, "longitude": self.longitude,
+                "booked": bool(self.booked)}
+
+
+class ParkingRequest(Base):
+    __tablename__ = "parking_request"
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    parking_id: Mapped[Optional[int]] = mapped_column(BigInteger)
+    owner_id: Mapped[Optional[str]] = mapped_column(String(255))
+    requester_id: Mapped[Optional[str]] = mapped_column(String(255))
+    status: Mapped[Optional[str]] = mapped_column(String(255))
+    from_date: Mapped[Optional[str]] = mapped_column(String(255))
+    from_time: Mapped[Optional[str]] = mapped_column(String(255))
+    to_date: Mapped[Optional[str]] = mapped_column(String(255))
+    to_time: Mapped[Optional[str]] = mapped_column(String(255))
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    cancellation_reason: Mapped[Optional[str]] = mapped_column(String(255))
+
+    def to_dict(self):
+        return {"id": self.id, "parkingId": self.parking_id, "ownerId": self.owner_id,
+                "requesterId": self.requester_id, "status": self.status,
+                "fromDate": self.from_date, "fromTime": self.from_time,
+                "toDate": self.to_date, "toTime": self.to_time,
+                "createdAt": self.created_at.isoformat() if self.created_at else None,
+                "cancellationReason": self.cancellation_reason}
+
+===== FILE: backend_py\requirements.txt =====
+fastapi>=0.110
+uvicorn[standard]>=0.29
+sqlalchemy>=2.0
+pymysql>=1.1
+cryptography>=42
+bcrypt>=4.1
+python-dotenv>=1.0
+pyjwt>=2.6
+
+
+===== FILE: backend_py\security.py =====
+import os
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+import jwt
+from fastapi import Depends, Header, HTTPException
+from sqlalchemy.orm import Session
+
+from database import get_db
+from models import User
+
+ALGO = "HS256"
+TOKEN_HOURS = 12
+
+
+def _load_secret() -> str:
+    s = os.getenv("JWT_SECRET")
+    if s:
+        return s
+    # local dev: create a random secret once and keep it in a file next to this one
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".jwt_secret")
+    if os.path.exists(path):
+        return open(path).read().strip()
+    s = secrets.token_hex(32)
+    with open(path, "w") as f:
+        f.write(s)
+    return s
+
+
+SECRET = _load_secret()
+
+
+def make_token(user: User) -> str:
+    payload = {"sub": str(user.user_id), "role": user.role,
+               "exp": datetime.now(timezone.utc) + timedelta(hours=TOKEN_HOURS)}
+    return jwt.encode(payload, SECRET, algorithm=ALGO)
+
+
+def current_user(authorization: Optional[str] = Header(None),
+                 db: Session = Depends(get_db)) -> User:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(401, "Login required")
+    try:
+        data = jwt.decode(authorization[7:].strip(), SECRET, algorithms=[ALGO])
+        uid = int(data["sub"])
+    except Exception:
+        raise HTTPException(401, "Session expired. Please login again")
+    user = db.get(User, uid)
+    if not user:
+        raise HTTPException(401, "Account not found")
+    if user.blocked:
+        raise HTTPException(403, "Your account is blocked. Please contact the admin")
+    return user
+
+
+def require_roles(*roles):
+    """Dependency: the logged-in user must have one of these roles (role is read from the DB)."""
+    def check(user: User = Depends(current_user)) -> User:
+        if user.role not in roles:
+            raise HTTPException(403, "You are not allowed to do this")
+        return user
+    return check
+
+
+===== FILE: backend_py\services.py =====
+import os
+import math
+import secrets
+import smtplib
+import threading
+import time
+from datetime import datetime, timedelta
+from email.message import EmailMessage
+
+import bcrypt
+from typing import Dict
+
+# ---------- passwords ----------
+
+def hash_password(raw: str) -> str:
+    return bcrypt.hashpw(raw.encode(), bcrypt.gensalt()).decode()
+
+
+def is_hashed(stored: str) -> bool:
+    return bool(stored) and stored.startswith("$2")
+
+
+def check_hash(raw: str, stored: str) -> bool:
+    try:
+        return bcrypt.checkpw(raw.encode(), stored.encode())
+    except ValueError:
+        return False
+
+# ---------- OTP (kept in memory, 5 min, 5 tries) ----------
+
+_otps: Dict[str, dict] = {}
+_lock = threading.Lock()
+
+
+def generate_otp(email: str) -> str:
+    otp = str(100000 + secrets.randbelow(900000))
+    with _lock:
+        _otps[email.lower()] = {"otp": otp, "exp": time.time() + 300, "tries": 0, "ok": False}
+    return otp
+
+
+def verify_otp(email: str, otp: str) -> bool:
+    key = email.lower()
+    with _lock:
+        e = _otps.get(key)
+        if not e or not otp:
+            return False
+        if time.time() > e["exp"] or e["tries"] >= 5:
+            _otps.pop(key, None)
+            return False
+        e["tries"] += 1
+        if e["otp"] == str(otp).strip():
+            e["ok"] = True
+            return True
+        return False
+
+
+def is_otp_verified(email: str) -> bool:
+    e = _otps.get(email.lower())
+    return bool(e and e["ok"] and time.time() < e["exp"])
+
+
+def clear_otp(email: str):
+    with _lock:
+        _otps.pop(email.lower(), None)
+
+# ---------- email ----------
+
+def send_otp_email(to: str, otp: str):
+    user = os.getenv("MAIL_USERNAME", "")
+    pwd = os.getenv("MAIL_PASSWORD", "")
+    if not user:
+        print(f"=== MAIL NOT CONFIGURED. OTP for {to} is: {otp} ===")
+        return
+    msg = EmailMessage()
+    msg["From"], msg["To"], msg["Subject"] = user, to, "NearMyPark Password Reset OTP"
+    msg.set_content(f"Your OTP is: {otp}\n\nIt is valid for 5 minutes. If you didn't request this, ignore this email.")
+    with smtplib.SMTP("smtp.gmail.com", 587, timeout=15) as s:
+        s.starttls()
+        s.login(user, pwd)
+        s.send_message(msg)
+
+# ---------- distance / time ----------
+
+def haversine(lat1, lon1, lat2, lon2) -> float:
+    R = 6371
+    d_lat, d_lon = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
+    a = (math.sin(d_lat / 2) ** 2
+         + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(d_lon / 2) ** 2)
+    return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def parse_dt(date: str, time_: str) -> datetime:
+    return datetime.fromisoformat(f"{date}T{time_}")
+
+# ---------- auto-expire pending requests ----------
+
+def start_expiry_worker(session_factory):
+    from models import ParkingRequest
+    hours = float(os.getenv("REQUEST_EXPIRY_HOURS", "24"))
+
+    def loop():
+        while True:
+            try:
+                db = session_factory()
+                try:
+                    limit = datetime.now() - timedelta(hours=hours)
+                    for r in db.query(ParkingRequest).filter(ParkingRequest.status == "PENDING").all():
+                        if r.created_at and r.created_at < limit:
+                            r.status = "EXPIRED"
+                    db.commit()
+                finally:
+                    db.close()
+            except Exception as e:
+                print("Expiry worker error:", e)
+            time.sleep(60)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+===== FILE: frontend\accepted-parkings.html =====
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>Accepted Parkings</title>
+
+<style>
+
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:
+    linear-gradient(
+    135deg,
+    #1e3c72,
+    #2a5298
+    );
+}
+
+/* HEADER */
+.header{
+
+    background:white;
+
+    padding:20px;
+
+    text-align:center;
+
+    font-size:30px;
+
+    font-weight:bold;
+
+    color:#2a5298;
+}
+
+/* CONTAINER */
+.container{
+
+    width:95%;
+
+    margin:30px auto;
+
+    background:white;
+
+    border-radius:15px;
+
+    padding:20px;
+
+    box-shadow:
+    0 10px 25px rgba(0,0,0,0.3);
+}
+
+/* TABLE */
+table{
+
+    width:100%;
+
+    border-collapse:collapse;
+}
+
+th{
+
+    background:#2a5298;
+
+    color:white;
+
+    padding:12px;
+}
+
+td{
+
+    padding:12px;
+
+    text-align:center;
+
+    border-bottom:1px solid #ddd;
+}
+
+tr:hover{
+
+    background:#f5f5f5;
+}
+
+/* STATUS */
+.accepted{
+
+    color:green;
+
+    font-weight:bold;
+}
+
+/* BUTTON */
+.cancel{
+
+    background:red;
+
+    color:white;
+
+    border:none;
+
+    padding:8px 12px;
+
+    border-radius:5px;
+
+    cursor:pointer;
+}
+
+.cancel:hover{
+
+    background:darkred;
+}
+
+.no-data{
+
+    text-align:center;
+
+    font-size:22px;
+
+    color:#2a5298;
+
+    margin-top:30px;
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+
+<div class="header">
+
+✅ Accepted Parkings
+
+</div>
+
+<div class="container">
+
+<div id="acceptedTable"></div>
+
+</div>
+
+<script>
+
+let ownerId =
+localStorage.getItem("userId");
+
+fetch(
+API_BASE + "/api/request/owner/"
++ ownerId
+)
+
+.then(res=>res.json())
+
+.then(data=>{
+
+if(!data || data.length===0){
+
+document.getElementById(
+"acceptedTable"
+).innerHTML=`
+
+<div class="no-data">
+
+No Accepted Parkings
+
+</div>
+`;
+
+return;
+}
+
+let html=`
+
+<table>
+
+<tr>
+
+<th>Driver</th>
+
+<th>Location</th>
+
+<th>Address</th>
+
+<th>Vehicle</th>
+
+<th>Booking Date</th>
+
+<th>From</th>
+
+<th>To</th>
+
+<th>Status</th>
+
+<th>Contact</th>
+
+<th>Map</th>
+
+<th>Action</th>
+
+</tr>
+`;
+
+data.reverse();
+data.forEach(r=>{
+
+// ONLY ACCEPTED
+if(r.status !== "ACCEPTED"){
+    return;
+}
+
+// CURRENT DATE TIME
+let now =
+new Date();
+
+// BOOKING END DATE TIME
+let bookingEnd =
+new Date(
+    r.toDate + "T" + r.toTime
+);
+
+// SHOW ONLY UPCOMING
+if(now > bookingEnd){
+    return;
+}
+
+html+=`
+
+<tr>
+
+<td>
+
+${r.requesterId}
+
+</td>
+
+<td>
+
+${r.location || "-"}
+
+</td>
+
+<td>
+
+${r.address || "-"}
+
+</td>
+
+<td>
+
+${r.vehicleType || "-"}
+
+</td>
+
+<td>
+
+${r.bookingDate
+? r.bookingDate
+.replace("T","<br>")
+: "-"}
+
+</td>
+
+<td>
+
+${r.fromDate}
+
+<br>
+
+${r.fromTime}
+
+</td>
+
+<td>
+
+${r.toDate}
+
+<br>
+
+${r.toTime}
+
+</td>
+
+<td class="accepted">
+
+Upcoming Booking
+
+</td>
+
+<td>
+
+<a href="tel:${r.requesterId}">
+
+📞 ${r.requesterId}
+
+</a>
+
+<br><br>
+
+<a href="https://wa.me/91${r.requesterId}"
+target="_blank">
+
+💬 WhatsApp
+
+</a>
+
+</td>
+
+<td>
+
+${r.mapLink
+
+? `
+<a href="${r.mapLink}"
+target="_blank">
+
+📍 Open
+
+</a>
+`
+
+: "-"}
+
+</td>
+
+<td>
+
+<button
+class="cancel"
+onclick="ownerCancel(${r.id})">
+
+Cancel
+
+</button>
+
+</td>
+
+</tr>
+`;
+});
+
+html+=`
+</table>
+`;
+
+document.getElementById(
+"acceptedTable"
+).innerHTML=html;
+
+});
+
+// OWNER CANCEL
+function ownerCancel(id){
+
+if(
+!confirm(
+"Cancel this booking?"
+)
+){
+return;
+}
+
+fetch(
+API_BASE + "/api/request/owner-cancel/"
++ id,
+{
+method:"PUT"
+}
+)
+.then(()=>{
+
+alert(
+"Booking Cancelled"
+);
+
+location.reload();
+
+});
+
+}
+
+</script>
+
+</body>
+
+</html>
+
+===== FILE: frontend\add-parking.html =====
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Add Parking</title>
+
+<style>
+body {
+    font-family: 'Segoe UI';
+    background: linear-gradient(135deg,#1e3c72,#2a5298);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+}
+
+.container {
+    background: white;
+    padding: 25px;
+    border-radius: 12px;
+    width: 350px;
+}
+
+input, select {
+    width: 100%;
+    padding: 10px;
+    margin: 8px 0;
+}
+
+button {
+    width: 100%;
+    padding: 12px;
+    background: #2a5298;
+    color: white;
+    border: none;
+    cursor: pointer;
+}
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+<div class="container">
+
+<h2>Add Parking</h2>
+
+<input id="location" placeholder="Location">
+<input id="address" placeholder="Address">
+
+<select id="vehicleType">
+    <option>2 Wheeler</option>
+    <option>4 Wheeler Small</option>
+    <option>4 Wheeler Big</option>
+    <option>Heavy Vehicle</option>
+</select>
+
+<input id="mobile" placeholder="Mobile Number">
+<input id="altMobile" placeholder="Alternate Number">
+<input id="price" placeholder="Price">
+
+<!-- 🔥 NEW FEATURES -->
+
+<h4>Map Options</h4>
+
+<input id="mapLink" placeholder="Paste Google Map Link">
+
+<button onclick="getCurrentLocation()">Use Current Location</button>
+
+<p id="locationStatus"></p>
+
+<button onclick="addParking()">Submit</button>
+
+</div>
+
+<script>
+function addParking() {
+
+    let userId = localStorage.getItem("userId");
+
+    if (!userId) {
+        alert("Please login first");
+        return;
+    }
+
+    let location = document.getElementById("location").value.trim();
+    let address = document.getElementById("address").value.trim();
+    let vehicleType = document.getElementById("vehicleType").value;
+    let mobile = document.getElementById("mobile").value;
+    let altMobile = document.getElementById("altMobile").value;
+    let price = parseFloat(document.getElementById("price").value);
+    let mapLink = document.getElementById("mapLink").value.trim();
+
+    // ✅ VALIDATION (MUST BE HERE)
+    if (!location || !vehicleType) {
+        alert("Please fill required fields (Location & Vehicle Type)");
+        return;
+    }
+
+    let data = {
+        location: location,
+        address: address,
+        vehicleType: vehicleType,
+        mobile: mobile,
+        alternateMobile: altMobile,
+        price: price,
+
+        userId: userId,
+
+        mapLink: mapLink,
+        latitude: latitude,
+        longitude: longitude
+    };
+
+    console.log("Sending Data:", data);
+
+    fetch(API_BASE + "/api/parking/add", {
+        method: "POST",
+        headers: {
+            "Content-Type":"application/json"
+        },
+        body: JSON.stringify(data)
+    })
+    .then(res => res.json())
+    .then(() => {
+        alert("Parking Added Successfully");
+        window.location.href = "dashboard.html";
+    })
+    .catch(err => {
+        console.error(err);
+        alert("Error adding parking");
+    });
+}
+
+let latitude = null;
+let longitude = null;
+
+function getCurrentLocation() {
+
+    if (navigator.geolocation) {
+
+        navigator.geolocation.getCurrentPosition(position => {
+
+            latitude = position.coords.latitude;
+            longitude = position.coords.longitude;
+
+            document.getElementById("locationStatus").innerText =
+                "Location captured ✔";
+
+        }, () => {
+            alert("Location permission denied");
+        });
+
+    } else {
+        alert("Geolocation not supported");
+    }
+}
+</script>
+
+</body>
+</html>
+
+===== FILE: frontend\admin.html =====
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NearMyPark Admin</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+<style>
+body { margin:0; background:#eef2f9; color:#333; }
+.navbar { background:linear-gradient(135deg,#1e3c72,#2a5298); color:#fff; padding:14px 24px;
+          display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; }
+.navbar h1 { margin:0; font-size:22px; }
+.navbar button { background:#fff; color:#2a5298; border:none; padding:9px 18px; border-radius:8px; cursor:pointer; font-weight:600; }
+.wrap { max-width:1150px; margin:22px auto; padding:0 16px; }
+.tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:18px; }
+.tabs button { padding:10px 20px; border:none; border-radius:8px; background:#fff; color:#2a5298; cursor:pointer; font-weight:600; box-shadow:0 2px 6px rgba(0,0,0,.08); }
+.tabs button.active { background:#2a5298; color:#fff; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:14px; }
+.stat { background:#fff; border-radius:12px; padding:18px; box-shadow:0 2px 8px rgba(0,0,0,.08); }
+.stat b { display:block; font-size:30px; color:#2a5298; }
+.stat span { font-size:13px; color:#666; }
+.panel { background:#fff; border-radius:12px; padding:16px; box-shadow:0 2px 8px rgba(0,0,0,.08); }
+.panel input { padding:9px 12px; border:1px solid #ccc; border-radius:8px; width:260px; max-width:100%; margin-bottom:12px; }
+.scroll { overflow-x:auto; }
+table { width:100%; border-collapse:collapse; font-size:14px; }
+th { background:#2a5298; color:#fff; text-align:left; padding:10px; white-space:nowrap; }
+td { padding:9px 10px; border-bottom:1px solid #eee; white-space:nowrap; }
+.tag { padding:3px 10px; border-radius:12px; font-size:12px; font-weight:600; background:#e8eefb; color:#2a5298; }
+.tag.bad { background:#fde8e8; color:#c62828; }
+.tag.good { background:#e6f6ea; color:#2e7d32; }
+.act { padding:6px 12px; border:none; border-radius:6px; cursor:pointer; color:#fff; font-size:13px; }
+.act.red { background:#d32f2f; } .act.green { background:#2e7d32; }
+.empty { color:#888; padding:16px 4px; }
+</style>
+</head>
+<body>
+<div class="navbar">
+    <h1>&#128737; NearMyPark Admin</h1>
+    <button onclick="Auth.logout()">&#128682; Logout</button>
+</div>
+<div class="wrap">
+    <div class="tabs" id="tabs"></div>
+    <div id="view"></div>
+</div>
+<script>
+var TABS = [["overview", "Overview"], ["users", "Users"], ["parkings", "Parkings"], ["requests", "Requests"]];
+var current = "overview";
+var cache = {};
+
+function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+        return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+}
+
+function api(path, method) {
+    return fetch(API_BASE + path, { method: method || "GET" }).then(function (res) {
+        return res.text().then(function (t) {
+            if (!res.ok) { throw new Error(t || "Error"); }
+            return t ? JSON.parse(t) : null;
+        });
+    });
+}
+
+function drawTabs() {
+    var h = "";
+    TABS.forEach(function (t) {
+        h += '<button class="' + (t[0] === current ? "active" : "") + '" onclick="show(\'' + t[0] + '\')">' + t[1] + "</button>";
+    });
+    document.getElementById("tabs").innerHTML = h;
+}
+
+function show(name) {
+    current = name;
+    window.__q = "";
+    drawTabs();
+    var view = document.getElementById("view");
+    view.innerHTML = '<div class="empty">Loading...</div>';
+    api("/api/admin/" + name).then(function (data) {
+        cache[name] = data;
+        draw(name);
+    }).catch(function (e) {
+        view.innerHTML = '<div class="empty">' + esc(e.message) + "</div>";
+    });
+}
+
+function tag(text, cls) { return '<span class="tag ' + (cls || "") + '">' + esc(text) + "</span>"; }
+
+function table(heads, rows) {
+    if (!rows.length) { return '<div class="empty">Nothing to show.</div>'; }
+    var h = '<div class="scroll"><table><tr>';
+    heads.forEach(function (x) { h += "<th>" + x + "</th>"; });
+    return h + "</tr>" + rows.join("") + "</table></div>";
+}
+
+function filterBox(name) {
+    return '<input id="q" placeholder="Search..." oninput="draw(\'' + name + '\')" value="' + esc(window.__q || "") + '">';
+}
+
+function matches(obj) {
+    var q = (document.getElementById("q") ? document.getElementById("q").value : (window.__q || "")).toLowerCase();
+    window.__q = q;
+    return !q || JSON.stringify(obj).toLowerCase().indexOf(q) !== -1;
+}
+
+function draw(name) {
+    var view = document.getElementById("view");
+    var data = cache[name];
+
+    if (name === "overview") {
+        var labels = [["users", "Total users"], ["drivers", "Drivers"], ["proprietors", "Proprietors"], ["blockedUsers", "Blocked users"],
+                      ["parkings", "Parkings listed"], ["requests", "Total requests"], ["pending", "Pending"], ["accepted", "Accepted"],
+                      ["rejected", "Rejected"], ["expired", "Expired"], ["cancelled", "Cancelled"]];
+        var h = '<div class="cards">';
+        labels.forEach(function (l) { h += '<div class="stat"><b>' + esc(data[l[0]]) + "</b><span>" + l[1] + "</span></div>"; });
+        view.innerHTML = h + "</div>";
+        return;
+    }
+
+    var rows = [];
+    var heads = [];
+    if (name === "users") {
+        heads = ["ID", "Name", "Email", "Mobile", "Role", "Parkings", "Status", "Action"];
+        data.filter(matches).forEach(function (u) {
+            var act = u.role === "ADMIN" ? "" :
+                (u.blocked ? '<button class="act green" onclick="setBlock(' + u.userId + ',false)">Unblock</button>'
+                           : '<button class="act red" onclick="setBlock(' + u.userId + ',true)">Block</button>');
+            rows.push("<tr><td>" + esc(u.userId) + "</td><td>" + esc(u.name) + "</td><td>" + esc(u.email) + "</td><td>" + esc(u.phone) +
+                "</td><td>" + tag(u.role) + "</td><td>" + esc(u.parkings) + "</td><td>" +
+                (u.blocked ? tag("Blocked", "bad") : tag("Active", "good")) + "</td><td>" + act + "</td></tr>");
+        });
+    } else if (name === "parkings") {
+        heads = ["ID", "Location", "Address", "Vehicle", "Price", "Owner", "Owner mobile", "Action"];
+        data.filter(matches).forEach(function (p) {
+            rows.push("<tr><td>" + esc(p.id) + "</td><td>" + esc(p.location) + "</td><td>" + esc(p.address) + "</td><td>" + esc(p.vehicleType) +
+                "</td><td>" + esc(p.price) + "</td><td>" + esc(p.ownerName) + "</td><td>" + esc(p.userId) +
+                '</td><td><button class="act red" onclick="removeParking(' + p.id + ')">Delete</button></td></tr>');
+        });
+    } else if (name === "requests") {
+        heads = ["ID", "Parking", "Driver", "Owner", "From", "To", "Status", "Reason"];
+        data.filter(matches).forEach(function (r) {
+            var cls = r.status === "ACCEPTED" ? "good" : (r.status === "PENDING" ? "" : "bad");
+            rows.push("<tr><td>" + esc(r.id) + "</td><td>" + esc(r.location) + "</td><td>" + esc(r.driverName) + " (" + esc(r.requesterId) +
+                ")</td><td>" + esc(r.ownerName) + "</td><td>" + esc(r.fromDate) + " " + esc(r.fromTime) + "</td><td>" + esc(r.toDate) + " " +
+                esc(r.toTime) + "</td><td>" + tag(r.status, cls) + "</td><td>" + esc(r.cancellationReason || "") + "</td></tr>");
+        });
+    }
+    view.innerHTML = '<div class="panel">' + filterBox(name) + table(heads, rows) + "</div>";
+    var q = document.getElementById("q");
+    if (q && window.__q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+}
+
+function setBlock(id, block) {
+    if (block && !confirm("Block this user? They will not be able to login.")) { return; }
+    api("/api/admin/users/" + id + (block ? "/block" : "/unblock"), "PUT").then(function () { show("users"); })
+        .catch(function (e) { alert(e.message); });
+}
+
+function removeParking(id) {
+    if (!confirm("Delete this parking? Its pending/accepted requests will be cancelled.")) { return; }
+    api("/api/admin/parkings/" + id, "DELETE").then(function () { show("parkings"); })
+        .catch(function (e) { alert(e.message); });
+}
+
+show("overview");
+</script>
+</body>
+</html>
+
+
+===== FILE: frontend\auth.js =====
+/* Shared login + role helper. Loaded on every page that needs a logged-in user. */
+(function () {
+    var PAGE_ROLES = {
+        "dashboard.html": ["DRIVER", "PROPRIETOR", "ADMIN"],
+        "driver.html": ["DRIVER"],
+        "search.html": ["DRIVER"],
+        "my-requests-driver.html": ["DRIVER"],
+        "proprietor.html": ["PROPRIETOR"],
+        "add-parking.html": ["PROPRIETOR"],
+        "my-parkings.html": ["PROPRIETOR"],
+        "my-parking-requests.html": ["PROPRIETOR"],
+        "pending-requests.html": ["PROPRIETOR"],
+        "accepted-parkings.html": ["PROPRIETOR"],
+        "parking-history.html": ["PROPRIETOR"],
+        "admin.html": ["ADMIN"]
+    };
+
+    var token = localStorage.getItem("token");
+    var role = localStorage.getItem("role");
+
+    function homeFor(r) { return r === "ADMIN" ? "admin.html" : "dashboard.html"; }
+
+    /* 1. Page guard: wrong or no login -> send away before the page shows */
+    var page = location.pathname.split("/").pop();
+    var allowed = PAGE_ROLES[page];
+    if (allowed) {
+        if (!token || !role) {
+            location.replace("login.html");
+        } else if (allowed.indexOf(role) === -1) {
+            location.replace(homeFor(role));
+        }
+    }
+
+    /* 2. Every call to our API automatically carries the login token */
+    var realFetch = window.fetch;
+    window.fetch = function (url, opts) {
+        opts = opts || {};
+        var isApi = typeof url === "string" && typeof API_BASE !== "undefined" && url.indexOf(API_BASE) === 0;
+        var tk = localStorage.getItem("token");
+        if (isApi && tk) {
+            opts.headers = Object.assign({}, opts.headers, { "Authorization": "Bearer " + tk });
+        }
+        return realFetch(url, opts).then(function (res) {
+            if (isApi && tk && res.status === 401) {
+                localStorage.clear();
+                alert("Your session has ended. Please login again.");
+                location.href = "login.html";
+            }
+            return res;
+        });
+    };
+
+    /* 3. Hide anything marked data-role="X" that this user's role may not see */
+    document.addEventListener("DOMContentLoaded", function () {
+        var items = document.querySelectorAll("[data-role]");
+        for (var i = 0; i < items.length; i++) {
+            var roles = items[i].getAttribute("data-role").split(",");
+            if (roles.indexOf(role) === -1) { items[i].style.display = "none"; }
+        }
+    });
+
+    window.Auth = {
+        role: role,
+        logout: function () { localStorage.clear(); location.href = "login.html"; }
+    };
+})();
+
+
+===== FILE: frontend\config.js =====
+// Single place to set the backend address.
+// Local:  http://localhost:8081
+// Later (cloud): change this one line to your server URL, e.g. https://api.yourdomain.com
+const API_BASE = "http://localhost:8081";
+
+
+===== FILE: frontend\dashboard.html =====
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>NearMyPark Dashboard</title>
+
+<meta name="viewport"
+content="width=device-width, initial-scale=1.0">
+
+<link rel="stylesheet"
+href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+
+<style>
+
+/* BODY */
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:
+    linear-gradient(
+        135deg,
+        #1e3c72,
+        #2a5298
+    );
+    overflow-x:hidden;
+}
+
+/* NAVBAR */
+.navbar{
+
+    width:100%;
+
+    background:white;
+
+    display:flex;
+
+    justify-content:space-between;
+
+    align-items:center;
+
+    padding:15px 24px;
+
+    box-shadow:
+    0 4px 12px rgba(0,0,0,0.2);
+
+    position:sticky;
+
+    top:0;
+
+    z-index:1000;
+}
+
+/* LOGO */
+.logo{
+
+    flex-shrink:0;
+
+    margin-right:24px;
+
+    font-size:30px;
+
+    font-weight:bold;
+
+    color:#2a5298;
+}
+
+/* NAV LINKS */
+.nav-links{
+
+    display:flex;
+
+    flex-wrap:wrap;
+
+    justify-content:flex-end;
+
+    gap:10px 18px;
+
+    min-width:0;
+}
+
+.nav-links a{
+
+    white-space:nowrap;
+
+    text-decoration:none;
+
+    color:#2a5298;
+
+    font-weight:bold;
+
+    font-size:15px;
+
+    transition:0.3s;
+}
+
+.nav-links a:hover{
+
+    color:#ff6600;
+}
+
+/* HERO SECTION */
+.hero{
+
+    text-align:center;
+
+    color:white;
+
+    padding:60px 20px;
+}
+
+.hero h1{
+
+    font-size:55px;
+
+    margin-bottom:10px;
+}
+
+.hero p{
+
+    font-size:22px;
+
+    opacity:0.9;
+}
+
+/* MAIN CARDS */
+.container{
+
+    width:95%;
+
+    margin:auto;
+
+    display:flex;
+
+    justify-content:center;
+
+    gap:40px;
+
+    flex-wrap:wrap;
+
+    margin-top:40px;
+}
+
+/* CARD */
+.card{
+
+    width:320px;
+
+    background:white;
+
+    border-radius:20px;
+
+    padding:35px;
+
+    text-align:center;
+
+    box-shadow:
+    0 10px 30px rgba(0,0,0,0.3);
+
+    transition:0.4s;
+
+    cursor:pointer;
+}
+
+.card:hover{
+
+    transform:
+    translateY(-12px)
+    scale(1.03);
+}
+
+/* ICON */
+.card .icon{
+
+    font-size:80px;
+
+    margin-bottom:20px;
+}
+
+/* TITLE */
+.card h2{
+
+    color:#2a5298;
+
+    margin-bottom:15px;
+}
+
+/* DESCRIPTION */
+.card p{
+
+    color:#555;
+
+    line-height:1.6;
+}
+
+/* BUTTON */
+.card button{
+
+    margin-top:20px;
+
+    background:#2a5298;
+
+    color:white;
+
+    border:none;
+
+    padding:12px 20px;
+
+    border-radius:10px;
+
+    font-size:16px;
+
+    cursor:pointer;
+
+    transition:0.3s;
+}
+
+.card button:hover{
+
+    background:#1d3d75;
+}
+
+/* FEATURES */
+.features{
+
+    width:95%;
+
+    margin:70px auto;
+
+    display:grid;
+
+    grid-template-columns:
+    repeat(auto-fit,minmax(250px,1fr));
+
+    gap:25px;
+}
+
+/* FEATURE BOX */
+.feature-box{
+
+    background:white;
+
+    border-radius:15px;
+
+    padding:25px;
+
+    text-align:center;
+
+    box-shadow:
+    0 8px 20px rgba(0,0,0,0.2);
+
+    transition:0.3s;
+}
+
+.feature-box:hover{
+
+    transform:translateY(-5px);
+}
+
+.feature-box i{
+
+    font-size:50px;
+
+    color:#2a5298;
+
+    margin-bottom:15px;
+}
+
+/* AI SUPPORT */
+.ai-box{
+
+    width:90%;
+
+    margin:60px auto;
+
+    background:white;
+
+    border-radius:20px;
+
+    padding:35px;
+
+    text-align:center;
+
+    box-shadow:
+    0 10px 25px rgba(0,0,0,0.25);
+}
+
+.ai-box h2{
+
+    color:#2a5298;
+}
+
+.ai-box p{
+
+    color:#555;
+
+    font-size:18px;
+
+    line-height:1.8;
+}
+
+/* FUTURE AI EMOJI */
+.ai-emoji{
+
+    font-size:70px;
+
+    margin-top:20px;
+}
+
+/* SLOGAN SECTION */
+.slogan{
+
+    text-align:center;
+
+    color:white;
+
+    padding:70px 20px;
+}
+
+.slogan h1{
+
+    font-size:40px;
+
+    margin-bottom:20px;
+}
+
+.slogan p{
+
+    font-size:24px;
+
+    opacity:0.95;
+
+    line-height:1.8;
+}
+
+/* FOOTER */
+.footer{
+
+    background:white;
+
+    text-align:center;
+
+    padding:20px;
+
+    color:#2a5298;
+
+    font-weight:bold;
+
+    margin-top:50px;
+}
+
+/* RESPONSIVE */
+@media(max-width:768px){
+
+    .navbar{
+
+        flex-direction:column;
+
+        gap:15px;
+    }
+
+    .hero h1{
+
+        font-size:38px;
+    }
+
+    .container{
+
+        flex-direction:column;
+
+        align-items:center;
+    }
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+
+<!-- NAVBAR -->
+<div class="navbar">
+
+    <div class="logo">
+        🚗 NearMyPark
+    </div>
+
+    <div class="nav-links">
+
+        <a href="dashboard.html">
+            🏠 Home
+        </a>
+
+        <a href="proprietor.html" data-role="PROPRIETOR">
+            🏢 Proprietor
+        </a>
+
+        <a href="driver.html" data-role="DRIVER">
+            🚘 Driver
+        </a>
+        <a href="admin.html" data-role="ADMIN">
+            🛡 Admin
+        </a>
+
+        <a href="#">
+            🤖 AI Support
+        </a>
+
+        <a href="#">
+            📞 Customer Support
+        </a>
+
+        <a href="#">
+            📜 About
+        </a>
+
+        <a href="#">
+            ⚙ Settings
+        </a>
+
+        <a href="#"
+        onclick="logout()">
+            🚪 Logout
+        </a>
+
+    </div>
+
+</div>
+
+<!-- HERO -->
+<div class="hero">
+
+    <h1>
+        Smart Parking Starts Here 🚗
+    </h1>
+
+    <p>
+        Fast • Secure • Intelligent Parking Reservation Platform
+    </p>
+
+</div>
+
+<!-- MAIN CARDS -->
+<div class="container">
+
+    <!-- PROPRIETOR -->
+    <div class="card" data-role="PROPRIETOR">
+
+        <div class="icon">
+            🏢
+        </div>
+
+        <h2>Proprietor Panel</h2>
+
+        <p>
+            Manage parking spaces,
+            requests,
+            bookings,
+            earnings,
+            and customer interactions.
+        </p>
+
+        <button onclick="openProprietor()">
+
+            Open Proprietor
+
+        </button>
+
+    </div>
+
+    <!-- DRIVER -->
+    <div class="card" data-role="DRIVER">
+
+        <div class="icon">
+            🚘
+        </div>
+
+        <h2>Driver Panel</h2>
+
+        <p>
+            Search nearby parking,
+            request bookings,
+            track status,
+            and navigate easily.
+        </p>
+
+        <button onclick="openDriver()">
+
+            Open Driver
+
+        </button>
+
+    </div>
+    <!-- ADMIN -->
+    <div class="card" data-role="ADMIN">
+        <div class="icon">
+            🛡
+        </div>
+        <h2>Admin Panel</h2>
+        <p>
+            See all users, parkings and requests,
+            and manage the platform.
+        </p>
+        <button onclick="window.location.href='admin.html'">
+            Open Admin
+        </button>
+    </div>
+
+
+</div>
+
+<!-- FEATURES -->
+<div class="features">
+
+    <div class="feature-box">
+
+        <i class="fa-solid fa-location-dot"></i>
+
+        <h3>Live GPS Tracking</h3>
+
+        <p>
+            Real-time location based
+            parking discovery system.
+        </p>
+
+    </div>
+
+    <div class="feature-box">
+
+        <i class="fa-solid fa-shield-halved"></i>
+
+        <h3>Secure Booking</h3>
+
+        <p>
+            Protected parking requests
+            with approval system.
+        </p>
+
+    </div>
+
+    <div class="feature-box">
+
+        <i class="fa-solid fa-clock"></i>
+
+        <h3>Smart Time Slots</h3>
+
+        <p>
+            Book parking using
+            date & time based scheduling.
+        </p>
+
+    </div>
+
+    <div class="feature-box">
+
+        <i class="fa-solid fa-robot"></i>
+
+        <h3>Future AI Parking</h3>
+
+        <p>
+            AI-based parking recommendations
+            coming soon.
+        </p>
+
+    </div>
+
+</div>
+
+<!-- AI SUPPORT -->
+<div class="ai-box">
+
+    <h2>
+        🤖 AI Smart Assistant
+    </h2>
+
+    <p>
+
+        Future implementation includes:
+
+        <br><br>
+
+        ✅ AI Parking Suggestions
+
+        <br>
+
+        ✅ Traffic Prediction
+
+        <br>
+
+        ✅ Smart Price Recommendations
+
+        <br>
+
+        ✅ Parking Availability Prediction
+
+        <br>
+
+        ✅ Voice Assistant Support
+
+        <br>
+
+        ✅ AI Chat Support
+
+    </p>
+
+    <div class="ai-emoji">
+
+        🤖 🚗 📡 🧠
+
+    </div>
+
+</div>
+
+<!-- SLOGAN -->
+<div class="slogan">
+
+    <h1>
+
+        “Your Space. Your City. Your Parking.”
+
+    </h1>
+
+    <p>
+
+        Revolutionizing urban parking
+        through intelligent,
+        secure,
+        and real-time smart parking technology.
+
+        <br><br>
+
+        NearMyPark —
+        where every parking spot
+        finds its perfect driver.
+
+    </p>
+
+</div>
+
+<!-- FOOTER -->
+<div class="footer">
+
+    © 2026 NearMyPark |
+    Smart Parking Reservation System
+
+</div>
+
+<script>
+
+/* OPEN PAGES */
+function openProprietor(){
+
+    window.location.href =
+    "proprietor.html";
+}
+
+function openDriver(){
+
+    window.location.href =
+    "driver.html";
+}
+
+/* LOGOUT */
+function logout(){
+
+    localStorage.clear();
+
+    window.location.href =
+    "login.html";
+}
+
+</script>
+
+</body>
+
+</html>
+
+===== FILE: frontend\driver.html =====
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>Driver Panel</title>
+
+<style>
+
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:
+    linear-gradient(
+        135deg,
+        #1e3c72,
+        #2a5298
+    );
+}
+
+/* HEADER */
+.header{
+
+    background:white;
+
+    padding:20px;
+
+    text-align:center;
+
+    font-size:28px;
+
+    font-weight:bold;
+
+    color:#2a5298;
+}
+
+/* CONTAINER */
+.container{
+
+    width:400px;
+
+    margin:50px auto;
+
+    background:white;
+
+    border-radius:20px;
+
+    padding:30px;
+
+    box-shadow:
+    0 10px 30px rgba(0,0,0,0.3);
+}
+
+/* BUTTON */
+.btn{
+
+    width:100%;
+
+    padding:15px;
+
+    margin:15px 0;
+
+    border:none;
+
+    border-radius:10px;
+
+    background:#2a5298;
+
+    color:white;
+
+    font-size:18px;
+
+    cursor:pointer;
+}
+
+.btn:hover{
+
+    background:#1d3d75;
+}
+
+.back{
+
+    background:red;
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+
+<div class="header">
+
+🚘 Driver Panel
+
+</div>
+
+<div class="container">
+
+<button
+class="btn"
+onclick="goTo('search.html')">
+
+🔍 Search Parking
+
+</button>
+
+<button
+class="btn"
+onclick="goTo('my-requests-driver.html')">
+
+📜 My Request Status
+
+</button>
+
+<button
+class="btn back"
+onclick="goBack()">
+
+⬅ Back
+
+</button>
+
+</div>
+
+<script>
+
+function goTo(page){
+
+    window.location.href = page;
+}
+
+function goBack(){
+
+    window.location.href =
+    "dashboard.html";
+}
+
+</script>
+
+</body>
+
+</html>
+
+===== FILE: frontend\forgot-password.html =====
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Forgot Password</title>
+
+<style>
+body {
+    font-family: Arial;
+    background: linear-gradient(135deg, #1e3c72, #2a5298);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+}
+
+.container {
+    background: white;
+    padding: 30px;
+    border-radius: 12px;
+    width: 320px;
+    text-align: center;
+}
+
+input {
+    width: 100%;
+    padding: 10px;
+    margin: 10px 0;
+}
+
+button {
+    width: 100%;
+    padding: 10px;
+    background: #2a5298;
+    color: white;
+    border: none;
+    cursor: pointer;
+}
+
+.hidden {
+    display: none;
+}
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+</head>
+<body>
+
+<div class="container">
+
+<h2>Forgot Password</h2>
+
+<div id="step1">
+    <input type="email" id="email" placeholder="Enter Email">
+    <button onclick="sendOTP()">Send OTP</button>
+</div>
+
+<div id="step2" class="hidden">
+    <input type="text" id="otp" placeholder="Enter OTP">
+    <button onclick="verifyOTP()">Verify OTP</button>
+</div>
+
+<div id="step3" class="hidden">
+    <input type="password" id="newPassword" placeholder="New Password">
+    <button onclick="resetPassword()">Reset Password</button>
+</div>
+
+</div>
+
+<script src="config.js"></script>
+<script>
+const BASE_URL = API_BASE + "/api/auth";
+let userEmail = "";
+
+function post(path, body) {
+    return fetch(BASE_URL + path, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body)
+    }).then(async res => {
+        const text = await res.text();
+        if (!res.ok) throw new Error(text || "Error");
+        return text;
+    });
+}
+
+function sendOTP() {
+    userEmail = document.getElementById("email").value.trim();
+
+    post("/send-otp", { email: userEmail })
+    .then(() => {
+        alert("OTP Sent");
+        step1.classList.add("hidden");
+        step2.classList.remove("hidden");
+    })
+    .catch(err => alert(err.message));
+}
+
+function verifyOTP() {
+    let otp = document.getElementById("otp").value.trim();
+
+    post("/verify-otp", { email: userEmail, otp: otp })
+    .then(() => {
+        alert("Verified");
+        step2.classList.add("hidden");
+        step3.classList.remove("hidden");
+    })
+    .catch(err => alert(err.message));
+}
+
+function resetPassword() {
+    let password = document.getElementById("newPassword").value;
+
+    post("/reset-password", { email: userEmail, password: password })
+    .then(() => {
+        alert("Password Reset Success");
+        window.location.href = "login.html";
+    })
+    .catch(err => alert(err.message));
+}
+</script>
+
+</body>
+</html>
+
+===== FILE: frontend\login.html =====
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>NearMyPark Login</title>
+
+<style>
+    body {
+        margin: 0;
+        font-family: 'Segoe UI', sans-serif;
+        background: linear-gradient(135deg, #1e3c72, #2a5298);
+        height: 100vh;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+    }
+
+    .container {
+        width: 350px;
+        background: #fff;
+        border-radius: 12px;
+        padding: 30px;
+        box-shadow: 0 10px 25px rgba(0,0,0,0.2);
+        text-align: center;
+    }
+
+    .title {
+        font-size: 24px;
+        font-weight: bold;
+        margin-bottom: 10px;
+        color: #2a5298;
+    }
+
+    .subtitle {
+        font-size: 14px;
+        color: #666;
+        margin-bottom: 20px;
+    }
+
+    .toggle {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 20px;
+        border-radius: 8px;
+        overflow: hidden;
+        border: 1px solid #ddd;
+    }
+
+    .toggle button {
+        flex: 1;
+        padding: 10px;
+        border: none;
+        background: #f5f5f5;
+        cursor: pointer;
+        font-weight: 500;
+    }
+
+    .toggle button.active {
+        background: #2a5298;
+        color: white;
+    }
+
+    .input-box {
+        margin-bottom: 15px;
+        text-align: left;
+    }
+
+    .input-box label {
+        font-size: 13px;
+        color: #444;
+    }
+
+    .input-box input {
+        width: 100%;
+        padding: 10px;
+        margin-top: 5px;
+        border-radius: 6px;
+        border: 1px solid #ccc;
+        outline: none;
+        transition: 0.3s;
+    }
+
+    .input-box input:focus {
+        border-color: #2a5298;
+    }
+
+    .forgot {
+        text-align: right;
+        font-size: 12px;
+        margin-bottom: 15px;
+    }
+
+    .forgot a {
+        text-decoration: none;
+        color: #2a5298;
+    }
+    .forgot a {
+    color: #2a5298;
+    text-decoration: none;
+    font-weight: 500;
+}
+
+.forgot a:hover {
+    text-decoration: underline;
+}
+
+    .btn {
+        width: 100%;
+        padding: 12px;
+        background: #2a5298;
+        color: white;
+        border: none;
+        border-radius: 8px;
+        font-size: 15px;
+        cursor: pointer;
+        transition: 0.3s;
+    }
+
+    .btn:hover {
+        background: #1e3c72;
+    }
+
+    .register {
+        margin-top: 15px;
+        font-size: 13px;
+    }
+
+    .register a {
+        color: #2a5298;
+        text-decoration: none;
+        font-weight: 500;
+    }
+
+    .hidden {
+        display: none;
+    }
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+</head>
+
+<body>
+
+<div class="container">
+    <div class="title">NearMyPark</div>
+    <div class="subtitle">Login to continue</div>
+
+    <!-- Toggle Buttons -->
+    <div class="toggle">
+        <button id="emailBtn" class="active" onclick="switchMode('email')">Email</button>
+        <button id="mobileBtn" onclick="switchMode('mobile')">Mobile</button>
+    </div>
+
+    <!-- Email Login -->
+    <div id="emailLogin">
+        <div class="input-box">
+            <label>Email</label>
+            <input type="email" id="email" placeholder="Enter your email">
+        </div>
+
+        <div class="input-box">
+            <label>Password</label>
+            <input type="password" id="passwordEmail" placeholder="Enter password">
+        </div>
+    </div>
+
+    <!-- Mobile Login -->
+    <div id="mobileLogin" class="hidden">
+        <div class="input-box">
+            <label>Mobile Number</label>
+            <input type="text" id="mobile" placeholder="Enter mobile number">
+        </div>
+
+        <div class="input-box">
+            <label>Password</label>
+            <input type="password" id="passwordMobile" placeholder="Enter password">
+        </div>
+    </div>
+
+    <div class="forgot">
+    <a href="forgot-password.html">Forgot Password?</a>
+</div>
+
+    <button class="btn" onclick="login()">Login</button>
+
+    <div class="register">
+        New user? <a href="register.html">Create Account</a>
+    </div>
+</div>
+
+<script src="config.js"></script>
+<script>
+function switchMode(mode) {
+    if (mode === 'email') {
+        document.getElementById('emailLogin').classList.remove('hidden');
+        document.getElementById('mobileLogin').classList.add('hidden');
+        document.getElementById('emailBtn').classList.add('active');
+        document.getElementById('mobileBtn').classList.remove('active');
+    } else {
+        document.getElementById('mobileLogin').classList.remove('hidden');
+        document.getElementById('emailLogin').classList.add('hidden');
+        document.getElementById('mobileBtn').classList.add('active');
+        document.getElementById('emailBtn').classList.remove('active');
+    }
+}
+
+function login() {
+
+    let email = document.getElementById("email").value.trim();
+    let passwordEmail = document.getElementById("passwordEmail").value.trim();
+
+    let mobile = document.getElementById("mobile").value.trim();
+    let passwordMobile = document.getElementById("passwordMobile").value.trim();
+
+    let data;
+
+    if (email) {
+        data = { email: email, password: passwordEmail };
+    } else {
+        data = { phone: mobile, password: passwordMobile };
+    }
+
+   fetch(API_BASE + "/api/auth/login", {
+    method: "POST",
+    headers: {
+        "Content-Type": "application/json"
+    },
+    body: JSON.stringify(data)
+})
+.then(async res => {
+
+    if (!res.ok) {
+        throw new Error((await res.text()) || "Invalid login");
+    }
+
+    return res.json();
+})
+.then(user => {
+
+    localStorage.setItem("userId", user.phone);
+    localStorage.setItem("token", user.token);
+    localStorage.setItem("role", user.role);
+    localStorage.setItem("userName", user.name || "");
+
+    alert("Login Success");
+    window.location.href = (user.role === "ADMIN") ? "admin.html" : "dashboard.html";
+})
+.catch(err => {
+    alert(err.message || "Invalid email/mobile or password");
+});
+}
+</script>
+
+
+</body>
+</html>
+
+===== FILE: frontend\my-parking-requests.html =====
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>Parking Requests</title>
+
+<style>
+
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:
+    linear-gradient(
+    135deg,
+    #1e3c72,
+    #2a5298
+    );
+}
+
+/* HEADER */
+.header{
+
+    background:white;
+
+    padding:20px;
+
+    text-align:center;
+
+    font-size:30px;
+
+    font-weight:bold;
+
+    color:#2a5298;
+}
+
+/* CONTAINER */
+.container{
+
+    width:90%;
+
+    margin:40px auto;
+
+    display:flex;
+
+    justify-content:center;
+
+    gap:40px;
+
+    flex-wrap:wrap;
+}
+
+/* CARD */
+.card{
+
+    width:300px;
+
+    background:white;
+
+    border-radius:20px;
+
+    padding:30px;
+
+    text-align:center;
+
+    box-shadow:
+    0 10px 25px rgba(0,0,0,0.3);
+
+    transition:0.3s;
+
+    cursor:pointer;
+}
+
+.card:hover{
+
+    transform:translateY(-8px);
+}
+
+/* ICON */
+.icon{
+
+    font-size:70px;
+
+    margin-bottom:20px;
+}
+
+/* TITLE */
+.card h2{
+
+    color:#2a5298;
+}
+
+/* BUTTON */
+.btn{
+
+    margin-top:20px;
+
+    padding:12px 20px;
+
+    border:none;
+
+    border-radius:10px;
+
+    background:#2a5298;
+
+    color:white;
+
+    cursor:pointer;
+
+    font-size:16px;
+}
+
+.btn:hover{
+
+    background:#1d3d75;
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+
+<div class="header">
+
+📩 My Parking Requests
+
+</div>
+
+<div class="container">
+
+    <!-- PENDING -->
+    <div
+    class="card"
+    onclick="openPage(
+    'pending-requests.html'
+    )">
+
+        <div class="icon">
+            ⏳
+        </div>
+
+        <h2>
+            Pending Requests
+        </h2>
+
+        <p>
+
+            View new incoming
+            parking requests
+            and pending approvals.
+
+        </p>
+
+        <button class="btn">
+
+            Open
+
+        </button>
+
+    </div>
+
+    <!-- ACCEPTED -->
+    <div
+    class="card"
+    onclick="openPage(
+    'accepted-parkings.html'
+    )">
+
+        <div class="icon">
+            ✅
+        </div>
+
+        <h2>
+            Accepted Parkings
+        </h2>
+
+        <p>
+
+            View upcoming
+            booked parking slots
+            and accepted requests.
+
+        </p>
+
+        <button class="btn">
+
+            Open
+
+        </button>
+
+    </div>
+
+    <!-- HISTORY -->
+    <div
+    class="card"
+    onclick="openPage(
+    'parking-history.html'
+    )">
+
+        <div class="icon">
+            📜
+        </div>
+
+        <h2>
+            History
+        </h2>
+
+        <p>
+
+            View completed,
+            cancelled,
+            rejected,
+            and expired bookings.
+
+        </p>
+
+        <button class="btn">
+
+            Open
+
+        </button>
+
+    </div>
+
+</div>
+
+<script>
+
+function openPage(page){
+
+    window.location.href =
+    page;
+}
+
+</script>
+
+</body>
+
+</html>
+
+===== FILE: frontend\my-parkings.html =====
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>My Parkings</title>
+
+<style>
+
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:linear-gradient(135deg,#1e3c72,#2a5298);
+}
+
+/* Title */
+h2{
+    text-align:center;
+    color:white;
+    padding:20px;
+}
+
+/* Table Container */
+.table-container{
+    width:95%;
+    margin:auto;
+    background:white;
+    border-radius:12px;
+    overflow:hidden;
+    box-shadow:0 10px 25px rgba(0,0,0,0.3);
+}
+
+/* Table */
+table{
+    width:100%;
+    border-collapse:collapse;
+}
+
+/* Header */
+th{
+    background:#2a5298;
+    color:white;
+    padding:12px;
+}
+
+/* Rows */
+td{
+    padding:12px;
+    text-align:center;
+    border-bottom:1px solid #ddd;
+}
+
+tr:hover{
+    background:#f5f5f5;
+}
+
+/* No Data */
+.no-data{
+    text-align:center;
+    color:white;
+    margin-top:40px;
+    font-size:20px;
+}
+
+/* Menu */
+.menu{
+    position:relative;
+    cursor:pointer;
+    font-size:20px;
+}
+
+/* Dropdown */
+.dropdown{
+    display:none;
+    position:absolute;
+    right:0;
+    top:20px;
+    background:white;
+    border:1px solid #ccc;
+    border-radius:5px;
+    min-width:100px;
+    z-index:10;
+}
+
+/* Show */
+.menu:hover .dropdown{
+    display:block;
+}
+
+/* Dropdown Item */
+.dropdown div{
+    padding:8px;
+    cursor:pointer;
+    text-align:center;
+}
+
+.dropdown div:hover{
+    background:#eee;
+}
+
+/* Buttons */
+.book-btn{
+    background:red;
+    color:white;
+}
+
+.unbook-btn{
+    background:#eee;
+}
+
+/* Status */
+.available{
+    color:green;
+    font-weight:bold;
+}
+
+.booked{
+    color:red;
+    font-weight:bold;
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+
+<h2>🚗 My Parkings</h2>
+
+<div id="tableContainer"></div>
+
+<script>
+
+let userId =
+localStorage.getItem("userId");
+
+// LOGIN CHECK
+if(!userId){
+
+    alert("Please login first");
+
+    window.location.href =
+    "login.html";
+}
+
+// FETCH MY PARKINGS
+fetch(API_BASE + "/api/parking/my/" + userId)
+
+.then(res => res.json())
+
+.then(data => {
+
+    let container =
+    document.getElementById("tableContainer");
+
+    // NO DATA
+    if(!data || data.length === 0){
+
+        container.innerHTML = `
+        <div class='no-data'>
+            No Parking Added
+        </div>
+        `;
+
+        return;
+    }
+
+    let table = `
+
+    <div class="table-container">
+
+    <table>
+
+        <tr>
+
+            <th>Location</th>
+
+            <th>Address</th>
+
+            <th>Vehicle</th>
+
+            <th>Price</th>
+
+            <th>Mobile</th>
+
+            <th>Alternate</th>
+
+            <th>Map</th>
+
+            <th>GPS</th>
+
+            <th>Status</th>
+
+            <th>Action</th>
+
+        </tr>
+    `;
+
+    data.forEach(p => {
+
+        // MAP LINK
+        let mapLinkIcon = p.mapLink
+
+        ? `<a href="${p.mapLink}" target="_blank">
+                📍
+           </a>`
+
+        : "-";
+
+        // GPS
+        let gpsIcon = (p.latitude && p.longitude)
+
+        ? `<a href="https://maps.google.com?q=${p.latitude},${p.longitude}" target="_blank">
+                🧭
+           </a>`
+
+        : "-";
+
+        // STATUS LABEL
+        let statusLabel = p.booked
+
+        ? `<span class="booked">
+                Booked
+           </span>`
+
+        : `<span class="available">
+                Available
+           </span>`;
+
+        // BUTTON TEXT
+        let statusText = p.booked
+
+        ? "Unbook"
+
+        : "Book";
+
+        // BUTTON CLASS
+        let statusClass = p.booked
+
+        ? "unbook-btn"
+
+        : "book-btn";
+
+        table += `
+        <tr>
+
+            <td>${p.location || "-"}</td>
+
+            <td>${p.address || "-"}</td>
+
+            <td>${p.vehicleType || "-"}</td>
+
+            <td>₹ ${p.price || 0}</td>
+
+            <td>${p.mobile || "-"}</td>
+
+            <td>${p.alternateMobile || "-"}</td>
+
+            <td>${mapLinkIcon}</td>
+
+            <td>${gpsIcon}</td>
+
+            <td>${statusLabel}</td>
+
+            <!-- ACTION -->
+            <td>
+
+                <div class="menu">
+
+                    ⋮
+
+                    <div class="dropdown">
+
+                        <div class="${statusClass}"
+
+                        onclick="toggleStatus(${p.id}, ${p.booked})">
+
+                            ${statusText}
+
+                        </div>
+
+                    </div>
+
+                </div>
+
+            </td>
+
+        </tr>
+        `;
+    });
+
+    table += `
+    </table>
+    </div>
+    `;
+
+    container.innerHTML = table;
+})
+
+// ERROR
+.catch(err => {
+
+    console.log(err);
+
+    document.getElementById("tableContainer").innerHTML = `
+    <div class='no-data'>
+        Error Loading Data
+    </div>
+    `;
+});
+
+// 🔥 TOGGLE STATUS
+function toggleStatus(id, currentStatus){
+
+    let newStatus = !currentStatus;
+
+    fetch(API_BASE + "/api/parking/status/" + id,{
+
+        method:"PUT",
+
+        headers:{
+            "Content-Type":"application/json"
+        },
+
+        body:JSON.stringify({
+
+            booked:newStatus
+        })
+    })
+
+    .then(res => {
+
+        if(!res.ok){
+
+            throw new Error();
+        }
+
+        return res.json();
+    })
+
+    .then(() => {
+
+        alert("✅ Status Updated");
+
+        location.reload();
+    })
+
+    .catch(() => {
+
+        alert("❌ Error Updating Status");
+    });
+}
+
+</script>
+
+</body>
+
+</html>
+
+===== FILE: frontend\my-requests-driver.html =====
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>My Request Status</title>
+
+<style>
+
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:linear-gradient(135deg,#1e3c72,#2a5298);
+}
+
+h2{
+    text-align:center;
+    color:white;
+    padding:20px;
+}
+
+.container{
+    width:97%;
+    margin:auto;
+    background:white;
+    border-radius:15px;
+    padding:20px;
+}
+
+table{
+    width:100%;
+    border-collapse:collapse;
+}
+
+th{
+    background:#2a5298;
+    color:white;
+    padding:12px;
+}
+
+td{
+    padding:12px;
+    text-align:center;
+    border-bottom:1px solid #ddd;
+}
+
+tr:hover{
+    background:#f5f5f5;
+}
+
+.pending{
+    color:orange;
+    font-weight:bold;
+}
+
+.accepted{
+    color:green;
+    font-weight:bold;
+}
+
+.rejected{
+    color:red;
+    font-weight:bold;
+}
+
+.booking{
+    background:#f1f5ff;
+    border-radius:8px;
+    padding:8px;
+    line-height:1.6;
+}
+
+.no-data{
+    color:white;
+    text-align:center;
+    margin-top:40px;
+    font-size:20px;
+}
+
+.vehicle{
+    font-weight:bold;
+    color:#2a5298;
+}
+
+.map-link{
+    text-decoration:none;
+    font-size:20px;
+}
+
+.address-box{
+    background:#f8f8f8;
+    border-radius:8px;
+    padding:8px;
+    text-align:left;
+}
+.cancelled{
+    color:red;
+    font-weight:bold;
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+
+<h2>🚗 My Request Status</h2>
+
+<div id="table"></div>
+
+<script>
+
+let userId =
+localStorage.getItem("userId");
+
+if(!userId){
+
+    alert("Please Login");
+
+    window.location.href =
+    "login.html";
+}
+
+fetch(API_BASE + "/api/request/user/" + userId)
+
+.then(res => res.json())
+
+.then(data => {
+
+    
+
+// LATEST BOOKINGS FIRST
+data.sort((a,b)=>
+new Date(b.bookingDate)
+-
+new Date(a.bookingDate)
+);
+
+    let container =
+    document.getElementById("table");
+
+    if(!data || data.length === 0){
+
+        container.innerHTML = `
+        <div class="no-data">
+            No Requests Found
+        </div>
+        `;
+
+        return;
+    }
+
+    let html = `
+
+    <div class="container">
+
+    <table>
+
+    <tr>
+
+        <th>Parking ID</th>
+
+        <th>Vehicle</th>
+
+        <th>Booking Date</th>
+
+        <th>Location</th>
+
+        <th>Address</th>
+
+        <th>Mobile</th>
+
+        <th>Price</th>
+
+        <th>Booking From</th>
+
+        <th>Booking To</th>
+
+        <th>Status</th>
+
+        <th>Cancellation Reason</th>
+
+        <th>Action</th>
+
+
+        <th>Map</th>
+
+        <th>GPS</th>
+
+        
+
+    </tr>
+    `;
+data.reverse();
+    data.forEach(r => {
+
+       let statusClass="";
+
+if(r.status==="PENDING"){
+    statusClass="pending";
+}
+else if(r.status==="ACCEPTED"){
+    statusClass="accepted";
+}
+else if(r.status==="REJECTED"){
+    statusClass="rejected";
+}
+else if(r.status==="EXPIRED"){
+    statusClass="cancelled";
+}
+else if(r.status==="CANCELLED_BY_DRIVER"){
+    statusClass="cancelled";
+}
+else if(r.status==="CANCELLED_BY_OWNER"){
+    statusClass="cancelled";
+}
+
+        let mapLink = r.mapLink
+
+        ? `<a class="map-link"
+             href="${r.mapLink}"
+             target="_blank">
+             📍
+           </a>`
+
+        : "-";
+
+        let gpsLink = (r.latitude && r.longitude)
+
+        ? `<a class="map-link"
+             href="https://maps.google.com?q=${r.latitude},${r.longitude}"
+             target="_blank">
+             🧭
+           </a>`
+
+        : "-";
+
+        let cancelButton = "";
+
+if(
+    r.status === "PENDING"
+    ||
+    r.status === "ACCEPTED"
+){
+
+    cancelButton = `
+    <button
+    onclick="cancelRequest(${r.id})"
+    style="
+        background:red;
+        color:white;
+        border:none;
+        padding:8px;
+        border-radius:5px;
+        cursor:pointer;
+    ">
+        Cancel
+    </button>
+    `;
+}
+
+        html += `
+        <tr>
+
+            <td>${r.parkingId}</td>
+
+            <td>
+                <span class="vehicle">
+                    ${r.vehicleType || "-"}
+                </span>
+            </td>
+
+            <td>
+
+${r.bookingDate
+
+? r.bookingDate
+.replace("T","<br>")
+
+: "-"}
+
+</td>
+
+            <td>${r.location || "-"}</td>
+
+            <td>
+                <div class="address-box">
+                    ${r.address || "-"}
+                </div>
+            </td>
+            <td>
+
+${r.status === "ACCEPTED"
+
+? `
+
+<a href="tel:${r.mobile}"
+style="
+text-decoration:none;
+color:green;
+font-weight:bold;
+">
+
+📞 ${r.mobile}
+
+</a>
+
+<br>
+
+<a href="https://wa.me/91${r.mobile}"
+target="_blank">
+
+💬 WhatsApp
+
+</a>
+
+`
+
+: `
+
+<span style="
+color:orange;
+font-weight:bold;
+">
+
+🔒 Contact Available After Acceptance
+
+</span>
+
+`
+}
+
+</td>
+
+            <td>
+                ₹ ${r.price || 0}
+            </td>
+
+            <td>
+
+                <div class="booking">
+
+                    📅 ${r.fromDate || "-"}
+
+                    <br>
+
+                    ⏰ ${r.fromTime || "-"}
+
+                </div>
+
+            </td>
+
+            <td>
+
+                <div class="booking">
+
+                    📅 ${r.toDate || "-"}
+
+                    <br>
+
+                    ⏰ ${r.toTime || "-"}
+
+                </div>
+
+            </td>
+
+            <td class="${statusClass}">
+                ${r.status}
+            </td>
+
+
+
+            <td>
+
+${r.cancellationReason
+
+? r.cancellationReason
+
+: "-"}
+
+</td>
+
+
+            <td>
+    ${cancelButton}
+</td>
+            <td>${mapLink}</td>
+
+            <td>${gpsLink}</td>
+           
+
+        </tr>
+        `;
+    });
+
+    html += `
+    </table>
+    </div>
+    `;
+
+    container.innerHTML = html;
+})
+
+.catch(err => {
+
+    console.log(err);
+
+    document.getElementById("table").innerHTML = `
+    <div class="no-data">
+        Error Loading Requests
+    </div>
+    `;
+});
+function cancelRequest(id){
+
+    let reason =
+    prompt(
+        "Reason:\n\nChange of Plan\nFound Another Parking\nEmergency\nOther"
+    );
+
+    if(!reason){
+        return;
+    }
+
+    fetch(
+        API_BASE + "/api/request/cancel/" + id,
+        {
+            method:"PUT",
+
+            headers:{
+                "Content-Type":"application/json"
+            },
+
+            body:JSON.stringify({
+                reason:reason
+            })
+        }
+    )
+    .then(()=>{
+        alert("Cancelled");
+        location.reload();
+    });
+}
+
+
+</script>
+
+</body>
+
+</html>
+
+===== FILE: frontend\parking-history.html =====
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>Parking History</title>
+
+<style>
+
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:
+    linear-gradient(
+    135deg,
+    #1e3c72,
+    #2a5298
+    );
+}
+
+/* HEADER */
+.header{
+
+    background:white;
+
+    padding:20px;
+
+    text-align:center;
+
+    font-size:30px;
+
+    font-weight:bold;
+
+    color:#2a5298;
+}
+
+/* CONTAINER */
+.container{
+
+    width:95%;
+
+    margin:30px auto;
+
+    background:white;
+
+    border-radius:15px;
+
+    padding:20px;
+
+    box-shadow:
+    0 10px 25px rgba(0,0,0,0.3);
+}
+
+/* TABLE */
+table{
+
+    width:100%;
+
+    border-collapse:collapse;
+}
+
+th{
+
+    background:#2a5298;
+
+    color:white;
+
+    padding:12px;
+}
+
+td{
+
+    padding:12px;
+
+    text-align:center;
+
+    border-bottom:1px solid #ddd;
+}
+
+tr:hover{
+
+    background:#f5f5f5;
+}
+
+/* STATUS COLORS */
+.rejected{
+
+    color:red;
+
+    font-weight:bold;
+}
+
+.cancelled{
+
+    color:red;
+
+    font-weight:bold;
+}
+
+.completed{
+
+    color:green;
+
+    font-weight:bold;
+}
+
+.expired{
+
+    color:orange;
+
+    font-weight:bold;
+}
+
+.no-data{
+
+    text-align:center;
+
+    font-size:22px;
+
+    color:#2a5298;
+
+    margin-top:30px;
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+
+<div class="header">
+
+📜 Parking History
+
+</div>
+
+<div class="container">
+
+<div id="historyTable"></div>
+
+</div>
+
+<script>
+
+let ownerId =
+localStorage.getItem("userId");
+
+fetch(
+API_BASE + "/api/request/owner/"
++ ownerId
+)
+
+.then(res=>res.json())
+
+.then(data=>{
+
+if(!data || data.length===0){
+
+document.getElementById(
+"historyTable"
+).innerHTML=`
+
+<div class="no-data">
+
+No History Found
+
+</div>
+`;
+
+return;
+}
+
+let html=`
+
+<table>
+
+<tr>
+
+<th>Driver</th>
+
+<th>Location</th>
+
+<th>Vehicle</th>
+
+<th>Booking Date</th>
+
+<th>From</th>
+
+<th>To</th>
+
+<th>Status</th>
+
+<th>Contact</th>
+
+<th>Reason</th> 
+
+</tr>
+`;
+
+data.reverse();
+data.forEach(r=>{
+
+let now =
+new Date();
+
+let bookingEnd =
+new Date(
+    r.toDate + "T" + r.toTime
+);
+
+// HISTORY CONDITIONS
+let isHistory = false;
+
+// COMPLETED ACCEPTED
+if(
+    r.status === "ACCEPTED"
+    &&
+    now > bookingEnd
+){
+    isHistory = true;
+}
+
+// OTHER HISTORY STATUS
+if(
+    r.status === "REJECTED"
+    ||
+    r.status === "CANCELLED_BY_DRIVER"
+    ||
+    r.status === "CANCELLED_BY_OWNER"
+    ||
+    r.status === "EXPIRED"
+    ||
+    r.status === "COMPLETED"
+){
+    isHistory = true;
+}
+
+// SKIP NON HISTORY
+if(!isHistory){
+    return;
+}
+
+let statusClass="";
+
+// COMPLETED ACCEPTED
+if(
+    r.status==="ACCEPTED"
+    &&
+    now > bookingEnd
+){
+    statusClass="completed";
+
+    r.status =
+    "COMPLETED";
+}
+else if(r.status==="REJECTED"){
+    statusClass="rejected";
+}
+else if(
+r.status==="CANCELLED_BY_DRIVER"
+||
+r.status==="CANCELLED_BY_OWNER"
+){
+    statusClass="cancelled";
+}
+else if(r.status==="EXPIRED"){
+    statusClass="expired";
+}
+
+html+=`
+
+<tr>
+
+<td>
+
+👤 Driver
+
+</td>
+
+<td>
+
+${r.location || "-"}
+
+</td>
+
+<td>
+
+${r.vehicleType || "-"}
+
+</td>
+
+<td>
+
+${r.bookingDate
+? r.bookingDate
+.replace("T","<br>")
+: "-"}
+
+</td>
+
+<td>
+
+${r.fromDate}
+
+<br>
+
+${r.fromTime}
+
+</td>
+
+<td>
+
+${r.toDate}
+
+<br>
+
+${r.toTime}
+
+</td>
+
+<td class="${statusClass}">
+
+${r.status}
+
+</td>
+<td>
+
+${
+
+r.status === "COMPLETED"
+
+?
+
+`
+
+<a href="tel:${r.requesterId}"
+style="
+text-decoration:none;
+color:green;
+font-weight:bold;
+">
+
+📞 Contact Driver
+
+</a>
+
+<br><br>
+
+<a href="https://wa.me/91${r.requesterId}"
+target="_blank"
+style="
+text-decoration:none;
+color:#25D366;
+font-weight:bold;
+">
+
+💬 WhatsApp
+
+</a>
+
+`
+
+:
+
+`
+
+<span style="
+color:orange;
+font-weight:bold;
+">
+
+🔒 Locked
+
+</span>
+
+`
+
+}
+
+</td>
+
+<td>
+
+${r.cancellationReason
+
+? r.cancellationReason
+
+: "-"}
+
+</td>
+
+</tr>
+`;
+});
+
+html+=`
+</table>
+`;
+
+document.getElementById(
+"historyTable"
+).innerHTML=html;
+
+});
+
+</script>
+
+</body>
+
+</html>
+
+===== FILE: frontend\pending-requests.html =====
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>Pending Requests</title>
+
+<style>
+
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:
+    linear-gradient(
+    135deg,
+    #1e3c72,
+    #2a5298
+    );
+}
+
+.header{
+
+    background:white;
+
+    padding:20px;
+
+    text-align:center;
+
+    font-size:28px;
+
+    font-weight:bold;
+
+    color:#2a5298;
+}
+
+.container{
+
+    width:95%;
+
+    margin:30px auto;
+
+    background:white;
+
+    border-radius:15px;
+
+    padding:20px;
+}
+
+table{
+
+    width:100%;
+
+    border-collapse:collapse;
+}
+
+th{
+
+    background:#2a5298;
+
+    color:white;
+
+    padding:12px;
+}
+
+td{
+
+    padding:12px;
+
+    text-align:center;
+
+    border-bottom:1px solid #ddd;
+}
+
+.accept{
+
+    background:green;
+
+    color:white;
+
+    border:none;
+
+    padding:8px 12px;
+
+    border-radius:5px;
+}
+
+.reject{
+
+    background:red;
+
+    color:white;
+
+    border:none;
+
+    padding:8px 12px;
+
+    border-radius:5px;
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+
+<div class="header">
+
+⏳ Pending Requests
+
+</div>
+
+<div class="container">
+
+<div id="tableData"></div>
+
+</div>
+
+<script>
+
+let ownerId =
+localStorage.getItem("userId");
+
+fetch(
+API_BASE + "/api/request/owner/"
++ ownerId
+)
+
+.then(res=>res.json())
+
+.then(data=>{
+
+let html=`
+
+<table>
+
+<tr>
+
+<th>Driver</th>
+
+<th>Location</th>
+
+<th>Vehicle</th>
+
+<th>Booking Date</th>
+
+<th>From</th>
+
+<th>To</th>
+
+<th>Status</th>
+
+<th>Action</th>
+
+</tr>
+`;
+
+data.reverse();
+data.forEach(r=>{
+
+if(r.status!=="PENDING"){
+    return;
+}
+
+html+=`
+
+<tr>
+
+<td>
+
+🔒 Hidden Until Acceptance
+
+</td>
+
+<td>
+
+${r.location || "-"}
+
+</td>
+
+<td>
+
+${r.vehicleType || "-"}
+
+</td>
+
+<td>
+
+${r.bookingDate
+? r.bookingDate
+.replace("T","<br>")
+: "-"}
+
+</td>
+
+<td>
+
+${r.fromDate}
+
+<br>
+
+${r.fromTime}
+
+</td>
+
+<td>
+
+${r.toDate}
+
+<br>
+
+${r.toTime}
+
+</td>
+
+<td>
+
+${r.status}
+
+</td>
+
+<td>
+
+<button
+class="accept"
+onclick="accept(${r.id})">
+
+Accept
+
+</button>
+
+<button
+class="reject"
+onclick="reject(${r.id})">
+
+Reject
+
+</button>
+
+</td>
+
+</tr>
+`;
+});
+
+html+=`
+</table>
+`;
+
+document.getElementById(
+"tableData"
+).innerHTML=html;
+
+});
+
+function accept(id){
+
+fetch(
+API_BASE + "/api/request/accept/"
++ id,
+{
+method:"PUT"
+}
+)
+.then(async res=>{
+if(!res.ok){
+alert(await res.text());
+}else{
+alert("Accepted");
+}
+location.reload();
+});
+
+}
+
+function reject(id){
+
+fetch(
+API_BASE + "/api/request/reject/"
++ id,
+{
+method:"PUT"
+}
+)
+.then(()=>{
+alert("Rejected");
+location.reload();
+});
+
+}
+
+</script>
+
+</body>
+
+</html>
+
+===== FILE: frontend\proprietor.html =====
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>Proprietor Panel</title>
+
+<style>
+
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:
+    linear-gradient(
+        135deg,
+        #1e3c72,
+        #2a5298
+    );
+}
+
+/* HEADER */
+.header{
+
+    background:white;
+
+    padding:20px;
+
+    text-align:center;
+
+    font-size:28px;
+
+    font-weight:bold;
+
+    color:#2a5298;
+}
+
+/* CONTAINER */
+.container{
+
+    width:400px;
+
+    margin:50px auto;
+
+    background:white;
+
+    border-radius:20px;
+
+    padding:30px;
+
+    box-shadow:
+    0 10px 30px rgba(0,0,0,0.3);
+}
+
+/* BUTTON */
+.btn{
+
+    width:100%;
+
+    padding:15px;
+
+    margin:15px 0;
+
+    border:none;
+
+    border-radius:10px;
+
+    background:#2a5298;
+
+    color:white;
+
+    font-size:18px;
+
+    cursor:pointer;
+}
+
+.btn:hover{
+
+    background:#1d3d75;
+}
+
+.back{
+
+    background:red;
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+
+<div class="header">
+
+🏢 Proprietor Panel
+
+</div>
+
+<div class="container">
+
+<button
+class="btn"
+onclick="goTo('add-parking.html')">
+
+➕ Add Parking
+
+</button>
+
+<button
+class="btn"
+onclick="goTo('my-parkings.html')">
+
+🅿️ My Parkings
+
+</button>
+
+<button
+class="btn"
+onclick="goTo('my-parking-requests.html')">
+
+📩 My Parking Requests
+
+</button>
+
+<button
+class="btn back"
+onclick="goBack()">
+
+⬅ Back
+
+</button>
+
+</div>
+
+<script>
+
+function goTo(page){
+
+    window.location.href = page;
+}
+
+function goBack(){
+
+    window.location.href =
+    "dashboard.html";
+}
+
+</script>
+
+</body>
+
+</html>
+
+===== FILE: frontend\register.html =====
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>NearMyPark Register</title>
+
+<style>
+    body {
+        margin: 0;
+        font-family: 'Segoe UI', sans-serif;
+        background: linear-gradient(135deg, #1e3c72, #2a5298);
+        height: 100vh;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+    }
+
+    .container {
+        width: 380px;
+        background: #fff;
+        border-radius: 12px;
+        padding: 30px;
+        box-shadow: 0 10px 25px rgba(0,0,0,0.2);
+    }
+
+    .title {
+        text-align: center;
+        font-size: 24px;
+        font-weight: bold;
+        color: #2a5298;
+        margin-bottom: 5px;
+    }
+
+    .subtitle {
+        text-align: center;
+        font-size: 13px;
+        color: #777;
+        margin-bottom: 20px;
+    }
+
+    .input-box {
+        margin-bottom: 15px;
+    }
+
+    .input-box label {
+        font-size: 13px;
+        color: #444;
+    }
+
+    .input-box input {
+        width: 100%;
+        padding: 10px;
+        margin-top: 5px;
+        border-radius: 6px;
+        border: 1px solid #ccc;
+        outline: none;
+        transition: 0.3s;
+    }
+
+    .input-box input:focus {
+        border-color: #2a5298;
+    }
+
+    .row {
+        display: flex;
+        gap: 10px;
+    }
+
+    .row .input-box {
+        flex: 1;
+    }
+
+    .checkbox {
+        font-size: 12px;
+        margin-bottom: 15px;
+    }
+
+    .checkbox input {
+        margin-right: 5px;
+    }
+
+    .btn {
+        width: 100%;
+        padding: 12px;
+        background: #2a5298;
+        color: white;
+        border: none;
+        border-radius: 8px;
+        font-size: 15px;
+        cursor: pointer;
+        transition: 0.3s;
+    }
+
+    .btn:hover {
+        background: #1e3c72;
+    }
+
+    .login {
+        text-align: center;
+        margin-top: 15px;
+        font-size: 13px;
+    }
+
+    .login a {
+        color: #2a5298;
+        text-decoration: none;
+        font-weight: 500;
+    }
+
+    .error {
+        color: red;
+        font-size: 12px;
+        margin-top: 5px;
+    }
+    .input-box select {
+        width: 100%;
+        padding: 10px;
+        margin-top: 5px;
+        border-radius: 6px;
+        border: 1px solid #ccc;
+        background: #fff;
+    }
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+</head>
+
+<body>
+
+<div class="container">
+    <div class="title">NearMyPark</div>
+    <div class="subtitle">Create your account</div>
+
+    <!-- Name -->
+    <div class="input-box">
+        <label>Full Name</label>
+        <input type="text" id="name" placeholder="Enter your name">
+    </div>
+
+    <!-- Email -->
+    <div class="input-box">
+        <label>Email</label>
+        <input type="email" id="email" placeholder="Enter your email">
+    </div>
+
+    <!-- Mobile -->
+    <div class="input-box">
+        <label>Mobile Number</label>
+        <input type="text" id="mobile" placeholder="Enter mobile number">
+    </div>
+    <!-- Role -->
+    <div class="input-box">
+        <label>I am a</label>
+        <select id="role">
+            <option value="DRIVER">Driver - I need a parking space</option>
+            <option value="PROPRIETOR">Proprietor - I have parking to offer</option>
+        </select>
+    </div>
+
+
+    <!-- Password Row -->
+    <div class="row">
+        <div class="input-box">
+            <label>Password</label>
+            <input type="password" id="password" placeholder="Password">
+        </div>
+
+        <div class="input-box">
+            <label>Confirm</label>
+            <input type="password" id="confirmPassword" placeholder="Confirm">
+        </div>
+    </div>
+
+    <div id="errorMsg" class="error"></div>
+
+    <!-- Terms -->
+    <div class="checkbox">
+        <input type="checkbox" id="terms">
+        I agree to Terms & Conditions
+    </div>
+
+    <button class="btn" onclick="register()">Register</button>
+
+    <div class="login">
+        Already registered? <a href="login.html">Login</a>
+    </div>
+</div>
+
+<script src="config.js"></script>
+<script>
+function register() {
+    let name = document.getElementById("name").value;
+    let email = document.getElementById("email").value;
+    let mobile = document.getElementById("mobile").value;
+    let password = document.getElementById("password").value;
+    let confirmPassword = document.getElementById("confirmPassword").value;
+    let terms = document.getElementById("terms").checked;
+
+    let error = document.getElementById("errorMsg");
+
+    // Validation
+    if (!name || !email || !mobile || !password || !confirmPassword) {
+        error.innerText = "All fields are required";
+        return;
+    }
+
+    if (password !== confirmPassword) {
+        error.innerText = "Passwords do not match";
+        return;
+    }
+
+    if (!terms) {
+        error.innerText = "Please accept Terms & Conditions";
+        return;
+    }
+
+    error.innerText = "";
+
+    let data = {
+        name: name,
+        email: email,
+        phone: mobile,
+        password: password,
+        role: document.getElementById("role").value
+    };
+
+    fetch(API_BASE + "/api/auth/register", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify(data)
+    })
+    .then(async res => {
+        if (!res.ok) {
+            throw new Error(await res.text() || "Registration failed");
+        }
+        return res.json();
+    })
+    .then(() => {
+        alert("Registration Successful");
+        window.location.href = "login.html";
+    })
+    .catch(err => {
+        error.innerText = err.message || "Registration failed";
+    });
+}
+</script>
+
+</body>
+</html>
+
+===== FILE: frontend\search.html =====
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>Search Parking</title>
+
+<style>
+
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:url('https://images.unsplash.com/photo-1506521781263-d8422e82f27a')
+    no-repeat center center/cover;
+    background-size:cover;
+}
+
+/* OVERLAY */
+.overlay{
+    background:rgba(0,0,0,0.65);
+    min-height:100vh;
+    padding:30px;
+}
+
+/* MAIN CONTAINER */
+.container{
+    width:95%;
+    margin:auto;
+    background:rgba(255,255,255,0.96);
+    border-radius:15px;
+    padding:25px;
+    box-shadow:0 10px 30px rgba(0,0,0,0.3);
+}
+
+/* TITLE */
+h2{
+    text-align:center;
+    color:#2a5298;
+    margin-bottom:25px;
+}
+
+/* FORM */
+.form-group{
+    text-align:center;
+}
+
+input,select{
+
+    width:280px;
+
+    padding:12px;
+
+    margin:10px;
+
+    border-radius:8px;
+
+    border:1px solid #ccc;
+
+    font-size:15px;
+}
+
+button{
+
+    background:#2a5298;
+
+    color:white;
+
+    border:none;
+
+    padding:12px 20px;
+
+    border-radius:8px;
+
+    cursor:pointer;
+
+    font-size:15px;
+}
+
+button:hover{
+    background:#1d3d75;
+}
+
+/* TABLE */
+.table{
+    width:100%;
+    border-collapse:collapse;
+    margin-top:25px;
+    background:white;
+}
+
+.table th{
+
+    background:#2a5298;
+
+    color:white;
+
+    padding:12px;
+}
+
+.table td{
+
+    padding:12px;
+
+    border-bottom:1px solid #ddd;
+
+    text-align:center;
+}
+
+.table tr:hover{
+    background:#f5f5f5;
+}
+
+/* STATUS */
+.available{
+    color:green;
+    font-weight:bold;
+}
+
+.booked{
+    color:red;
+    font-weight:bold;
+}
+
+/* MODAL */
+#requestModal{
+
+    display:none;
+
+    position:fixed;
+
+    top:0;
+    left:0;
+
+    width:100%;
+    height:100%;
+
+    background:rgba(0,0,0,0.7);
+
+    z-index:999;
+}
+
+.modal-box{
+
+    width:350px;
+
+    background:white;
+
+    margin:80px auto;
+
+    padding:25px;
+
+    border-radius:12px;
+
+    text-align:center;
+}
+
+.modal-box input{
+    width:90%;
+}
+
+.disabled-btn{
+
+    background:gray;
+
+    cursor:not-allowed;
+}
+
+/* NO DATA */
+.no-data{
+
+    text-align:center;
+
+    color:white;
+
+    margin-top:30px;
+
+    font-size:22px;
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+
+<!-- BOOKING MODAL -->
+<div id="requestModal">
+
+    <div class="modal-box">
+
+        <h3 style="color:#2a5298">
+            📅 Booking Request
+        </h3>
+
+        <label>From Date</label><br>
+
+        <input
+type="date"
+id="modalFromDate"
+readonly>
+
+        <br><br>
+
+        <label>From Time</label><br>
+
+        <input
+type="time"
+id="modalFromTime"
+readonly>
+
+        <br><br>
+
+        <label>To Date</label><br>
+
+        <input
+type="date"
+id="modalToDate"
+readonly>
+
+        <br><br>
+
+        <label>To Time</label><br>
+
+        <input
+type="time"
+id="modalToTime"
+readonly>
+
+        <br><br>
+
+        <button onclick="submitRequest()">
+            Submit
+        </button>
+
+        <button onclick="closeModal()">
+            Cancel
+        </button>
+
+    </div>
+
+</div>
+
+<!-- MAIN -->
+<div class="overlay">
+
+<div class="container">
+
+<h2>🚗 Search Parking</h2>
+
+<div class="form-group">
+
+<input
+type="text"
+id="location"
+placeholder="Enter Location">
+
+<input
+type="text"
+id="address"
+placeholder="Enter Address">
+
+<br>
+
+<select id="vehicleType">
+
+    <option>2 Wheeler</option>
+
+    <option>4 Wheeler Small</option>
+
+    <option>4 Wheeler Big</option>
+
+    <option>Heavy Vehicle</option>
+
+</select>
+
+<br>
+
+<!-- SEARCH SLOT -->
+
+<label>From Date</label>
+
+<input type="date"
+id="searchFromDate">
+
+<label>From Time</label>
+
+<input type="time"
+id="searchFromTime">
+
+<br>
+
+<label>To Date</label>
+
+<input type="date"
+id="searchToDate">
+
+<label>To Time</label>
+
+<input type="time"
+id="searchToTime">
+
+<br><br>
+
+<button onclick="searchParking()">
+
+    🔍 Search Parking
+
+</button>
+
+</div>
+
+<div id="result"></div>
+
+</div>
+
+</div>
+
+<script>
+
+let userLat = 0;
+
+let userLng = 0;
+
+let selectedParkingId = null;
+
+// 📡 CURRENT LOCATION
+navigator.geolocation.getCurrentPosition(
+
+    pos => {
+
+        userLat =
+        pos.coords.latitude;
+
+        userLng =
+        pos.coords.longitude;
+
+        console.log(
+            userLat,
+            userLng
+        );
+    },
+
+    err => {
+
+        console.log(err);
+
+        alert(
+            "Location permission required"
+        );
+    }
+);
+
+// 🔍 SEARCH PARKING
+function searchParking(){
+
+    let location =
+    document.getElementById("location")
+    .value.trim();
+
+    let address =
+    document.getElementById("address")
+    .value.trim();
+
+    let vehicleType =
+    document.getElementById("vehicleType")
+    .value;
+
+    let fromDate =
+    document.getElementById("searchFromDate")
+    .value;
+
+    let fromTime =
+    document.getElementById("searchFromTime")
+    .value;
+
+    let toDate =
+    document.getElementById("searchToDate")
+    .value;
+
+    let toTime =
+    document.getElementById("searchToTime")
+    .value;
+
+    // VALIDATION
+    if(!location && !address){
+
+        alert(
+            "Enter location or address"
+        );
+
+        return;
+    }
+
+    if(
+        !fromDate ||
+        !fromTime ||
+        !toDate ||
+        !toTime
+    ){
+
+        alert(
+            "Select booking date & time"
+        );
+
+        return;
+    }
+
+    let requestData = {
+
+        location:location,
+
+        address:address,
+
+        vehicleType:vehicleType,
+
+        fromDate:fromDate,
+
+        fromTime:fromTime,
+
+        toDate:toDate,
+
+        toTime:toTime,
+
+        latitude:userLat,
+
+        longitude:userLng
+    };
+
+    console.log(requestData);
+
+    fetch(API_BASE + "/api/search",{
+
+        method:"POST",
+
+        headers:{
+            "Content-Type":"application/json"
+        },
+
+        body:JSON.stringify(requestData)
+    })
+
+    .then(async res => {
+
+        if(!res.ok){
+
+            let error =
+            await res.text();
+
+            throw new Error(error);
+        }
+
+        return res.json();
+    })
+
+    .then(data => {
+
+        console.log(data);
+
+        // EMPTY
+        if(!data || data.length === 0){
+
+            document.getElementById("result")
+            .innerHTML = `
+
+            <div class="no-data">
+
+                No Parking Found
+
+            </div>
+            `;
+
+            return;
+        }
+
+        let html = `
+
+        <table class="table">
+
+        <tr>
+
+            <th>Location</th>
+
+            <th>Address</th>
+
+            <th>Vehicle</th>
+
+            <th>Price</th>
+
+           
+
+            <th>Distance</th>
+
+            <th>Status</th>
+
+            <th>Map</th>
+
+            <th>GPS</th>
+
+            <th>Request</th>
+
+        </tr>
+        `;
+
+        data.forEach(item => {
+
+            if(!item.parking){
+
+                return;
+            }
+
+            let p = item.parking;
+
+            // STATUS
+            let status = item.slotAvailable
+
+            ? `
+              <span class="available">
+                    Available
+              </span>
+              `
+
+            : `
+              <span class="booked">
+                    Parking Full
+              </span>
+              `;
+
+            // REQUEST BUTTON
+            let requestButton = item.slotAvailable
+
+            ? `
+              <button
+              onclick="openModal(${p.id})">
+
+                    Request
+
+              </button>
+              `
+
+            : `
+              <button
+              disabled
+              class="disabled-btn">
+
+                    Parking Full
+
+              </button>
+              `;
+
+            // MAP LINK
+            let mapLinkIcon = "-";
+
+            if(
+                    p.mapLink
+                    &&
+                    p.mapLink !== ""
+            ){
+
+                mapLinkIcon = `
+                <a href="${p.mapLink}"
+                   target="_blank">
+
+                    📍
+
+                </a>
+                `;
+            }
+
+            // GPS LINK
+            let gpsIcon = "-";
+
+            if(
+                    p.latitude
+                    &&
+                    p.longitude
+            ){
+
+                gpsIcon = `
+                <a href="https://maps.google.com?q=${p.latitude},${p.longitude}"
+                   target="_blank">
+
+                    🧭
+
+                </a>
+                `;
+            }
+
+            // CONTACT
+            let contact = `
+
+            <a href="tel:${p.mobile}">
+                📞
+            </a>
+
+            &nbsp;
+
+            <a href="https://wa.me/91${p.mobile}"
+               target="_blank">
+
+                💬
+
+            </a>
+
+            <br><br>
+
+            ${p.mobile || "-"}
+            `;
+
+            html += `
+
+            <tr>
+
+                <td>
+
+                    ${p.location || "-"}
+
+                </td>
+
+                <td>
+
+                    ${p.address || "-"}
+
+                </td>
+
+                <td>
+
+                    ${p.vehicleType || "-"}
+
+                </td>
+
+                <td style="
+                    color:green;
+                    font-weight:bold;
+                ">
+
+                    ₹ ${p.price || 0}
+
+                </td>
+
+            
+                <td>
+
+                    ${item.distance
+                    ? item.distance.toFixed(2)
+                    : 0}
+
+                    km
+
+                </td>
+
+                <td>
+
+                    ${status}
+
+                </td>
+
+                <td>
+
+                    ${mapLinkIcon}
+
+                </td>
+
+                <td>
+
+                    ${gpsIcon}
+
+                </td>
+
+                <td>
+
+                    ${requestButton}
+
+                </td>
+
+            </tr>
+            `;
+        });
+
+        html += `
+        </table>
+        `;
+
+        document.getElementById("result")
+        .innerHTML = html;
+    })
+
+    .catch(err => {
+
+        console.log(err);
+
+        document.getElementById("result")
+        .innerHTML = `
+
+        <div style="
+            background:white;
+            color:red;
+            padding:20px;
+            border-radius:10px;
+            margin-top:20px;
+            font-weight:bold;
+            text-align:center;
+        ">
+
+            Error Fetching Data
+
+            <br><br>
+
+            ${err.message}
+
+        </div>
+        `;
+    });
+}
+
+// 📂 OPEN MODAL
+function openModal(id){
+
+    selectedParkingId = id;
+
+    // GET SEARCH VALUES
+    let searchFromDate =
+    document.getElementById(
+        "searchFromDate"
+    ).value;
+
+    let searchFromTime =
+    document.getElementById(
+        "searchFromTime"
+    ).value;
+
+    let searchToDate =
+    document.getElementById(
+        "searchToDate"
+    ).value;
+
+    let searchToTime =
+    document.getElementById(
+        "searchToTime"
+    ).value;
+
+    // AUTO FILL MODAL
+    document.getElementById(
+        "modalFromDate"
+    ).value = searchFromDate;
+
+    document.getElementById(
+        "modalFromTime"
+    ).value = searchFromTime;
+
+    document.getElementById(
+        "modalToDate"
+    ).value = searchToDate;
+
+    document.getElementById(
+        "modalToTime"
+    ).value = searchToTime;
+
+    // OPEN MODAL
+    document.getElementById(
+        "requestModal"
+    ).style.display = "block";
+}
+
+// ❌ CLOSE MODAL
+function closeModal(){
+
+    document.getElementById("requestModal")
+    .style.display = "none";
+}
+
+// 📤 SUBMIT REQUEST
+function submitRequest(){
+
+    let fromDate =
+    document.getElementById("modalFromDate")
+    .value;
+
+    let fromTime =
+    document.getElementById("modalFromTime")
+    .value;
+
+    let toDate =
+    document.getElementById("modalToDate")
+    .value;
+
+    let toTime =
+    document.getElementById("modalToTime")
+    .value;
+
+    let requesterId =
+    localStorage.getItem("userId");
+
+    if(
+        !fromDate ||
+        !fromTime ||
+        !toDate ||
+        !toTime
+    ){
+
+        alert(
+            "Fill booking details"
+        );
+
+        return;
+    }
+
+    fetch(
+        API_BASE + "/api/request/create",
+        {
+
+        method:"POST",
+
+        headers:{
+            "Content-Type":"application/json"
+        },
+
+        body:JSON.stringify({
+
+            parkingId:selectedParkingId,
+
+            requesterId:requesterId,
+
+            fromDate:fromDate,
+
+            fromTime:fromTime,
+
+            toDate:toDate,
+
+            toTime:toTime
+        })
+    })
+
+    .then(res => res.json())
+
+    .then(data => {
+
+        alert(
+            "Request Sent Successfully"
+        );
+
+        closeModal();
+
+        // RESET
+        document.getElementById("modalFromDate")
+        .value = "";
+
+        document.getElementById("modalFromTime")
+        .value = "";
+
+        document.getElementById("modalToDate")
+        .value = "";
+
+        document.getElementById("modalToTime")
+        .value = "";
+
+        searchParking();
+    })
+
+    .catch(err => {
+
+        console.log(err);
+
+        alert(
+            "Request Failed"
+        );
+    });
+}
+
+</script>
+
+</body>
+
+</html>

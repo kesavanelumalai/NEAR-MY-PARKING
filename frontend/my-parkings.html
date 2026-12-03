@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+
+<title>My Parkings</title>
+
+<style>
+
+body{
+    margin:0;
+    font-family:'Segoe UI';
+    background:linear-gradient(135deg,#1e3c72,#2a5298);
+}
+
+/* Title */
+h2{
+    text-align:center;
+    color:white;
+    padding:20px;
+}
+
+/* Table Container */
+.table-container{
+    width:95%;
+    margin:auto;
+    background:white;
+    border-radius:12px;
+    overflow:hidden;
+    box-shadow:0 10px 25px rgba(0,0,0,0.3);
+}
+
+/* Table */
+table{
+    width:100%;
+    border-collapse:collapse;
+}
+
+/* Header */
+th{
+    background:#2a5298;
+    color:white;
+    padding:12px;
+}
+
+/* Rows */
+td{
+    padding:12px;
+    text-align:center;
+    border-bottom:1px solid #ddd;
+}
+
+tr:hover{
+    background:#f5f5f5;
+}
+
+/* No Data */
+.no-data{
+    text-align:center;
+    color:white;
+    margin-top:40px;
+    font-size:20px;
+}
+
+/* Menu */
+.menu{
+    position:relative;
+    cursor:pointer;
+    font-size:20px;
+}
+
+/* Dropdown */
+.dropdown{
+    display:none;
+    position:absolute;
+    right:0;
+    top:20px;
+    background:white;
+    border:1px solid #ccc;
+    border-radius:5px;
+    min-width:100px;
+    z-index:10;
+}
+
+/* Show */
+.menu:hover .dropdown{
+    display:block;
+}
+
+/* Dropdown Item */
+.dropdown div{
+    padding:8px;
+    cursor:pointer;
+    text-align:center;
+}
+
+.dropdown div:hover{
+    background:#eee;
+}
+
+/* Buttons */
+.book-btn{
+    background:red;
+    color:white;
+}
+
+.unbook-btn{
+    background:#eee;
+}
+
+/* Status */
+.available{
+    color:green;
+    font-weight:bold;
+}
+
+.booked{
+    color:red;
+    font-weight:bold;
+}
+
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</head>
+
+<body>
+
+<h2>My Parkings</h2>
+
+<div id="tableContainer"></div>
+
+<script>
+
+let userId =
+sessionStorage.getItem("userId");
+
+// LOGIN CHECK
+if(!userId){
+
+    alert("Please login first");
+
+    window.location.href =
+    "login.html";
+}
+
+// FETCH MY PARKINGS
+fetch(API_BASE + "/api/parking/my/" + userId)
+
+.then(res => res.json())
+
+.then(data => {
+
+    let container =
+    document.getElementById("tableContainer");
+
+    // NO DATA
+    if(!data || data.length === 0){
+
+        container.innerHTML = `
+        <div class='no-data'>
+            No Parking Added
+        </div>
+        `;
+
+        return;
+    }
+
+    let table = `
+
+    <div class="table-container">
+
+    <table>
+
+        <tr>
+
+            <th>Location</th>
+
+            <th>Address</th>
+
+            <th>Vehicle</th>
+
+            <th>Price</th>
+
+            <th>Mobile</th>
+
+            <th>Alternate</th>
+
+            <th>Map</th>
+
+            <th>GPS</th>
+
+            <th>Status</th>
+
+            <th>Action</th>
+
+        </tr>
+    `;
+
+    data.forEach(p => {
+
+        // MAP LINK
+        let mapLinkIcon = p.mapLink
+
+        ? `<a href="${p.mapLink}" target="_blank">
+                Map
+           </a>`
+
+        : "-";
+
+        // GPS
+        let gpsIcon = (p.latitude && p.longitude)
+
+        ? `<a href="https://maps.google.com?q=${p.latitude},${p.longitude}" target="_blank">
+                Directions
+           </a>`
+
+        : "-";
+
+        // STATUS LABEL
+        let statusLabel = p.booked
+
+        ? `<span class="booked">
+                Booked
+           </span>`
+
+        : `<span class="available">
+                Available
+           </span>`;
+
+        // BUTTON TEXT
+        let statusText = p.booked
+
+        ? "Unbook"
+
+        : "Book";
+
+        // BUTTON CLASS
+        let statusClass = p.booked
+
+        ? "unbook-btn"
+
+        : "book-btn";
+
+        table += `
+        <tr>
+
+            <td>${p.location || "-"}</td>
+
+            <td>${p.address || "-"}</td>
+
+            <td>${p.vehicleType || "-"}</td>
+
+            <td>₹ ${p.price || 0}</td>
+
+            <td>${p.mobile || "-"}</td>
+
+            <td>${p.alternateMobile || "-"}</td>
+
+            <td>${mapLinkIcon}</td>
+
+            <td>${gpsIcon}</td>
+
+            <td>${statusLabel}</td>
+
+            <!-- ACTION -->
+            <td>
+
+                <div class="menu">
+
+                    ⋮
+
+                    <div class="dropdown">
+
+                        <div class="${statusClass}"
+
+                        onclick="toggleStatus(${p.id}, ${p.booked})">
+
+                            ${statusText}
+
+                        </div>
+
+                    </div>
+
+                </div>
+
+            </td>
+
+        </tr>
+        `;
+    });
+
+    table += `
+    </table>
+    </div>
+    `;
+
+    container.innerHTML = table;
+})
+
+// ERROR
+.catch(err => {
+
+    console.log(err);
+
+    document.getElementById("tableContainer").innerHTML = `
+    <div class='no-data'>
+        Error Loading Data
+    </div>
+    `;
+});
+
+// TOGGLE STATUS
+function toggleStatus(id, currentStatus){
+
+    let newStatus = !currentStatus;
+
+    fetch(API_BASE + "/api/parking/status/" + id,{
+
+        method:"PUT",
+
+        headers:{
+            "Content-Type":"application/json"
+        },
+
+        body:JSON.stringify({
+
+            booked:newStatus
+        })
+    })
+
+    .then(res => {
+
+        if(!res.ok){
+
+            throw new Error();
+        }
+
+        return res.json();
+    })
+
+    .then(() => {
+
+        alert("Status Updated");
+
+        location.reload();
+    })
+
+    .catch(() => {
+
+        alert("Error Updating Status");
+    });
+}
+
+</script>
+
+</body>
+
+</html>
