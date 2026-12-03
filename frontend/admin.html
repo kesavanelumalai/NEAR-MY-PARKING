@@ -3,160 +3,270 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NearMyPark Admin</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<title>Admin - NearMyPark</title>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="ui.css">
 <script src="config.js"></script>
 <script src="auth.js"></script>
+<script src="ui.js"></script>
 <style>
 * { box-sizing:border-box; }
-body { margin:0; background:#eef2f9; color:#333; }
-.navbar { background:linear-gradient(135deg,#1e3c72,#2a5298); color:#fff; padding:14px 24px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; }
-.navbar h1 { margin:0; font-size:22px; }
-button { cursor:pointer; border:none; border-radius:8px; font-weight:600; }
-.navbar button { background:#fff; color:#2a5298; padding:9px 18px; }
-.wrap { max-width:1200px; margin:22px auto; padding:0 16px; }
-.tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:18px; }
-.tabs button { padding:10px 20px; background:#fff; color:#2a5298; box-shadow:0 2px 6px rgba(0,0,0,.08); }
-.tabs button.active { background:#2a5298; color:#fff; }
-.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:14px; }
-.stat,.panel { background:#fff; border-radius:12px; padding:16px; box-shadow:0 2px 8px rgba(0,0,0,.08); }
-.stat b { display:block; font-size:30px; color:#2a5298; }
-.stat span { font-size:13px; color:#666; }
-.bar { display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
-.bar input { padding:9px 12px; border:1px solid #ccc; border-radius:8px; width:260px; max-width:100%; }
-.add { background:#2a5298; color:#fff; padding:9px 18px; }
+body { margin:0; background:#f1f4f9; color:#263040; font-size:14px; display:flex; min-height:100vh; }
+aside { width:220px; flex-shrink:0; background:#1e3c72; color:#fff; padding:20px 12px; }
+aside h1 { font-size:19px; margin:0 10px 20px; }
+aside h1 small { display:block; font-size:11px; letter-spacing:2px; opacity:.7; }
+aside a { display:block; color:#dbe4f5; text-decoration:none; padding:10px 12px; border-radius:8px; margin-bottom:4px; }
+aside a:hover, aside a.on { background:#2a5298; color:#fff; }
+main { flex:1; min-width:0; }
+header { display:flex; align-items:center; gap:12px; background:#fff; padding:12px 22px; border-bottom:1px solid #e3e8f0; }
+header h2 { margin:0 auto 0 0; font-size:19px; }
+button { cursor:pointer; border:1px solid #2a5298; border-radius:7px; background:#fff; color:#2a5298; padding:7px 13px; font-size:13px; }
+button.main { background:#2a5298; color:#fff; }
+button.red { border-color:#b3261e; color:#b3261e; }
+button.green { border-color:#1f6f43; color:#1f6f43; }
+button:disabled { opacity:.4; cursor:default; }
+#menu { display:none; }
+#view { padding:22px; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:14px; margin-bottom:16px; }
+.card, .panel { background:#fff; border:1px solid #e3e8f0; border-radius:12px; padding:16px; }
+a.card { text-decoration:none; color:inherit; }
+.card b { display:block; font-size:30px; color:#2a5298; }
+.two { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:14px; margin-bottom:14px; }
+h3 { margin:0 0 12px; font-size:15px; }
+.bar { display:grid; grid-template-columns:130px 1fr 36px; gap:8px; align-items:center; margin:7px 0; }
+.bar i { display:block; height:12px; background:#2a5298; border-radius:6px; }
+.line { padding:7px 0; border-bottom:1px solid #eef1f6; }
+.tools { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+.tools input, .tools select { padding:8px 10px; border:1px solid #cfd6e2; border-radius:7px; background:#fff; }
+.tools input { flex:1; min-width:180px; max-width:320px; }
+.tools .main { margin-left:auto; }
 .scroll { overflow-x:auto; }
-table { width:100%; border-collapse:collapse; font-size:14px; }
-th { background:#2a5298; color:#fff; text-align:left; padding:10px; white-space:nowrap; }
-td { padding:9px 10px; border-bottom:1px solid #eee; white-space:nowrap; }
-.tag { padding:3px 10px; border-radius:12px; font-size:12px; font-weight:600; background:#e8eefb; color:#2a5298; }
-.tag.bad { background:#fde8e8; color:#c62828; }
-.tag.good { background:#e6f6ea; color:#2e7d32; }
-.act { padding:6px 12px; color:#fff; font-size:13px; margin-right:6px; background:#2a5298; }
-.act.red { background:#d32f2f; } .act.green { background:#2e7d32; }
-.empty { color:#888; padding:16px 4px; }
-.overlay { position:fixed; inset:0; background:rgba(0,0,0,.45); display:none; align-items:flex-start; justify-content:center; padding:24px 16px; overflow:auto; }
-.box { background:#fff; border-radius:12px; padding:20px; width:100%; max-width:420px; }
-.box h2 { margin:0 0 12px; font-size:19px; color:#2a5298; }
-.box label { display:block; font-size:13px; margin-top:8px; }
-.box input,.box select { width:100%; padding:9px; border:1px solid #ccc; border-radius:8px; margin-top:3px; background:#fff; }
-.box input[type=checkbox] { width:auto; margin-right:6px; }
-.msg { color:#c62828; font-size:13px; min-height:18px; margin:8px 0; }
-.row { display:flex; gap:8px; justify-content:flex-end; }
-.row button { padding:9px 18px; }
+table { width:100%; border-collapse:collapse; }
+th, td { text-align:left; padding:9px 10px; border-bottom:1px solid #eef1f6; white-space:nowrap; }
+th { background:#f6f8fc; cursor:pointer; user-select:none; }
+td button { margin-right:5px; padding:5px 10px; }
+.tag { display:inline-block; padding:3px 9px; border-radius:11px; font-size:12px; background:#e8eefb; color:#2a5298; }
+.tag.good { background:#e6f4ea; color:#1f6f43; }
+.tag.bad { background:#fbe9e7; color:#b3261e; }
+.pages { display:flex; gap:10px; justify-content:flex-end; align-items:center; margin-top:12px; }
+.empty { padding:20px; text-align:center; color:#6b7484; }
+@media (max-width:760px) {
+  body { display:block; }
+  aside { display:none; width:100%; }
+  body.open aside { display:block; }
+  #menu { display:inline-block; }
+  header { padding:10px 14px; flex-wrap:wrap; }
+  #view { padding:14px; }
+  .two { grid-template-columns:1fr; }
+}
 </style>
-<link rel="stylesheet" href="nav.css">
-<link rel="stylesheet" href="ui.css">
-<script src="ui.js"></script>
 </head>
 <body>
-<div class="navbar">
-    <h1>NearMyPark Admin</h1>
+<aside>
+  <h1>NearMyPark<small>ADMIN</small></h1>
+  <nav>
+    <a href="#dashboard">Dashboard</a>
+    <a href="#drivers">Drivers</a>
+    <a href="#owners">Space Owners</a>
+    <a href="#parkings">Parkings</a>
+    <a href="#requests">Requests</a>
+    <a href="profile.html">My Profile</a>
+  </nav>
+</aside>
+<main>
+  <header>
+    <button id="menu">Menu</button>
+    <h2 id="title">Dashboard</h2>
+    <span id="who"></span>
+    <button id="refresh">Refresh</button>
     <button onclick="Auth.logout()">Logout</button>
-</div>
-<div class="wrap">
-    <div class="tabs" id="tabs"></div>
-    <div id="view"></div>
-</div>
-<div class="overlay" id="overlay">
-    <form class="box" id="form" novalidate></form>
-</div>
+  </header>
+  <div id="view"><div class="empty">Loading...</div></div>
+</main>
+<div class="ui-shade" id="shade" style="display:none"><form class="ui-form" id="form" novalidate></form></div>
 <script>
-var TABS = [["overview","Overview"],["users","Users"],["parkings","Parkings"],["requests","Requests"]];
-var VEHICLES = ["2 Wheeler","4 Wheeler Small","4 Wheeler Big","Heavy Vehicle"];
-var current = "overview", cache = {}, query = "";
+var SIZE = 10, VEHICLES = ["2 Wheeler", "4 Wheeler Small", "4 Wheeler Big", "Heavy Vehicle"];
+var TITLES = { dashboard: "Dashboard", drivers: "Drivers", owners: "Space Owners", parkings: "Parkings", requests: "Requests" };
+var STATUS = ["PENDING", "ACCEPTED", "REJECTED", "EXPIRED", "CANCELLED_BY_DRIVER", "CANCELLED_BY_OWNER"];
+var db = { users: [], parkings: [], requests: [] };
+var page = "dashboard", state = {}, shown = [];
 
-function el(id) { return document.getElementById(id); }
+function $(id) { return document.getElementById(id); }
 function esc(v) {
     return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
-        return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
+        return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
 }
 function api(path, method, body) {
     var opts = { method: method || "GET" };
-    if (body) { opts.headers = {"Content-Type":"application/json"}; opts.body = JSON.stringify(body); }
-    return fetch(API_BASE + "/api/admin/" + path, opts).catch(function () {
-        throw new Error("Cannot reach the server. Is the backend running?");
-    }).then(function (res) {
+    if (body) { opts.headers = { "Content-Type": "application/json" }; opts.body = JSON.stringify(body); }
+    return fetch(API_BASE + "/api/admin/" + path, opts).then(function (res) {
         return res.text().then(function (t) {
-            if (!res.ok) { throw new Error(t || ("Error " + res.status)); }
+            if (!res.ok) throw new Error(t || "Error " + res.status);
             return t ? JSON.parse(t) : null;
         });
     });
 }
-function show(name) {
-    if (name !== current) { query = ""; }
-    current = name;
-    el("tabs").innerHTML = TABS.map(function (t) {
-        return '<button class="' + (t[0] === name ? "active" : "") + '" onclick="show(\'' + t[0] + '\')">' + t[1] + "</button>";
+function load() {
+    return Promise.all([api("users"), api("parkings"), api("requests")]).then(function (d) {
+        db = { users: d[0], parkings: d[1], requests: d[2] };
+        render();
+    }).catch(function (e) { $("view").innerHTML = '<div class="empty">Could not load: ' + esc(e.message) + "</div>"; });
+}
+function nice(s) { s = String(s || "").replace(/_/g, " ").toLowerCase(); return s.charAt(0).toUpperCase() + s.slice(1); }
+function tag(text, kind) { return '<span class="tag ' + (kind || "") + '">' + esc(text) + "</span>"; }
+function statusTag(s) { return tag(nice(s), s === "ACCEPTED" ? "good" : s === "PENDING" ? "" : "bad"); }
+function btn(label, call, kind) { return '<button class="' + (kind || "") + '" onclick="' + call + '">' + label + "</button>"; }
+function find(list, key, value) { return list.filter(function (x) { return x[key] === value; })[0]; }
+function byRole(role) { return db.users.filter(function (u) { return u.role === role; }); }
+function count(list, test) { return list.filter(test).length; }
+
+/* ---------- dashboard ---------- */
+function bars(rows) {
+    var max = Math.max.apply(null, rows.map(function (r) { return r[1]; }).concat([1]));
+    return rows.map(function (r) {
+        return '<div class="bar"><span>' + esc(r[0]) + '</span><span><i style="width:' + (100 * r[1] / max) + '%"></i></span><b>' + r[1] + "</b></div>";
     }).join("");
-    el("view").innerHTML = '<div class="empty">Loading...</div>';
-    api(name === "overview" ? "stats" : name).then(function (data) {
-        if (current !== name) { return; }
-        cache[name] = data;
-        draw();
-    }).catch(function (e) { el("view").innerHTML = '<div class="empty">' + esc(e.message) + "</div>"; });
 }
-function tag(t, cls) { return '<span class="tag ' + (cls || "") + '">' + esc(t) + "</span>"; }
-function btn(label, call, cls) { return '<button class="act ' + (cls || "") + '" onclick="' + call + '">' + label + "</button>"; }
-function cells(list) { return "<tr>" + list.map(function (c) { return "<td>" + c + "</td>"; }).join("") + "</tr>"; }
+function dashboard() {
+    var pending = count(db.requests, function (r) { return r.status === "PENDING"; });
+    var accepted = count(db.requests, function (r) { return r.status === "ACCEPTED"; });
+    var blocked = count(db.users, function (u) { return u.blocked; });
+    var cards = [["Drivers", byRole("DRIVER").length, "drivers"], ["Space owners", byRole("PROPRIETOR").length, "owners"],
+        ["Parkings", db.parkings.length, "parkings"], ["Pending requests", pending, "requests"], ["Accepted requests", accepted, "requests"]];
+    var latest = db.requests.slice(0, 6).map(function (r) {
+        return '<div class="line">' + esc(r.driverName) + " - " + esc(r.location) + " " + statusTag(r.status) + "</div>";
+    }).join("") || '<div class="empty">No requests yet.</div>';
+    $("view").innerHTML = '<div class="cards">' + cards.map(function (c) {
+            return '<a class="card" href="#' + c[2] + '"><b>' + c[1] + "</b>" + c[0] + "</a>";
+        }).join("") + '</div><div class="two"><div class="panel"><h3>Requests by status</h3>' +
+        bars(STATUS.map(function (s) { return [nice(s), count(db.requests, function (r) { return r.status === s; })]; })) +
+        '</div><div class="panel"><h3>Users by type</h3>' +
+        bars([["Drivers", byRole("DRIVER").length], ["Space owners", byRole("PROPRIETOR").length]]) +
+        '</div></div><div class="two"><div class="panel"><h3>Latest requests</h3>' + latest +
+        '</div><div class="panel"><h3>Needs attention</h3><div class="line"><a href="#requests">' + pending +
+        ' pending request(s)</a></div><div class="line">' + blocked + " blocked user(s)</div></div></div>";
+}
 
-function draw() {
-    var data = cache[current];
-    if (current === "overview") {
-        var labels = [["users","Total users"],["drivers","Drivers"],["proprietors","Proprietors"],["blockedUsers","Blocked users"],
-            ["parkings","Parkings listed"],["requests","Total requests"],["pending","Pending"],["accepted","Accepted"],
-            ["rejected","Rejected"],["expired","Expired"],["cancelled","Cancelled"]];
-        el("view").innerHTML = '<div class="cards">' + labels.map(function (l) {
-            return '<div class="stat"><b>' + esc(data[l[0]]) + "</b><span>" + l[1] + "</span></div>";
-        }).join("") + "</div>";
-        return;
-    }
-    var add = current === "users" ? '<button class="add" onclick="userForm()">+ Add user</button>'
-            : current === "parkings" ? '<button class="add" onclick="parkingForm()">+ Add parking</button>' : "";
-    el("view").innerHTML = '<div class="panel"><div class="bar"><input id="q" placeholder="Search..." value="' + esc(query) +
-        '" oninput="query=this.value;rows()">' + add + '</div><div id="rows"></div></div>';
-    rows();
-}
-function rows() {
-    var q = query.toLowerCase();
-    var data = cache[current].filter(function (o) { return !q || JSON.stringify(o).toLowerCase().indexOf(q) !== -1; });
-    var heads, body;
-    if (current === "users") {
-        heads = ["ID","Name","Email","Mobile","Role","Parkings","Status","Actions"];
-        body = data.map(function (u) {
-            var a = u.role === "ADMIN" ? "" : btn("Edit", "userForm(" + u.userId + ")") +
+/* ---------- lists: each column is [heading, value used to sort/search/export, optional display] ---------- */
+function userList(role) {
+    return {
+        rows: byRole(role),
+        columns: [["Name", function (u) { return u.name; }], ["Email", function (u) { return u.email; }],
+            ["Mobile", function (u) { return u.phone; }],
+            [role === "DRIVER" ? "Bookings" : "Parkings", function (u) {
+                return role === "DRIVER" ? count(db.requests, function (r) { return r.requesterId === u.phone; }) : u.parkings;
+            }],
+            ["Status", function (u) { return u.blocked ? "Blocked" : "Active"; }, function (u) {
+                return u.blocked ? tag("Blocked", "bad") : tag("Active", "good");
+            }]],
+        actions: function (u) {
+            return btn(role === "DRIVER" ? "Bookings" : "Parkings", "related(" + u.userId + ")") + btn("Edit", "userForm(" + u.userId + ")") +
                 (u.blocked ? btn("Unblock", "setBlock(" + u.userId + ",false)", "green") : btn("Block", "setBlock(" + u.userId + ",true)", "red"));
-            return cells([esc(u.userId), esc(u.name), esc(u.email), esc(u.phone), tag(u.role), esc(u.parkings),
-                u.blocked ? tag("Blocked","bad") : tag("Active","good"), a]);
-        });
-    } else if (current === "parkings") {
-        heads = ["ID","Location","Address","Vehicle","Price","Owner","Owner mobile","Booked","Actions"];
-        body = data.map(function (p) {
-            return cells([esc(p.id), esc(p.location), esc(p.address), esc(p.vehicleType), esc(p.price), esc(p.ownerName), esc(p.userId),
-                p.booked ? "Yes" : "No", btn("Edit", "parkingForm(" + p.id + ")") + btn("Delete", "removeParking(" + p.id + ")", "red")]);
-        });
-    } else {
-        heads = ["ID","Parking","Driver","Owner","From","To","Status","Reason","Actions"];
-        body = data.map(function (r) {
+        },
+        add: ["Add " + (role === "DRIVER" ? "driver" : "space owner"), "userForm(0,'" + role + "')"]
+    };
+}
+function listFor(name) {
+    if (name === "drivers") return userList("DRIVER");
+    if (name === "owners") return userList("PROPRIETOR");
+    if (name === "parkings") return {
+        rows: db.parkings,
+        columns: [["Location", function (p) { return p.location; }], ["Address", function (p) { return p.address; }],
+            ["Vehicle", function (p) { return p.vehicleType; }], ["Price", function (p) { return p.price; }],
+            ["Owner", function (p) { return p.ownerName; }], ["Owner mobile", function (p) { return p.userId; }],
+            ["Status", function (p) { return p.booked ? "Booked" : "Available"; }, function (p) {
+                return p.booked ? tag("Booked", "bad") : tag("Available", "good");
+            }]],
+        filters: [["vehicle", "All vehicles", VEHICLES, function (p) { return p.vehicleType; }],
+            ["status", "All statuses", ["Available", "Booked"], function (p) { return p.booked ? "Booked" : "Available"; }]],
+        actions: function (p) { return btn("Edit", "parkingForm(" + p.id + ")") + btn("Delete", "removeParking(" + p.id + ")", "red"); },
+        add: ["Add parking", "parkingForm(0)"]
+    };
+    return {
+        rows: db.requests,
+        columns: [["ID", function (r) { return r.id; }], ["Parking", function (r) { return r.location; }],
+            ["Driver", function (r) { return r.driverName; }], ["Driver mobile", function (r) { return r.requesterId; }],
+            ["Owner", function (r) { return r.ownerName; }],
+            ["From", function (r) { return (r.fromDate || "") + " " + (r.fromTime || ""); }],
+            ["To", function (r) { return (r.toDate || "") + " " + (r.toTime || ""); }],
+            ["Status", function (r) { return nice(r.status); }, function (r) { return statusTag(r.status); }],
+            ["Reason", function (r) { return r.cancellationReason || ""; }]],
+        filters: [["status", "All statuses", STATUS.map(nice), function (r) { return nice(r.status); }]],
+        actions: function (r) {
             var a = "";
-            if (r.status === "PENDING") {
-                a = btn("Accept", "requestAction(" + r.id + ",'accept')", "green") + btn("Reject", "requestAction(" + r.id + ",'reject')", "red");
-            }
-            if (r.status === "PENDING" || r.status === "ACCEPTED") { a += btn("Cancel", "requestAction(" + r.id + ",'cancel')"); }
-            return cells([esc(r.id), esc(r.location), esc(r.driverName) + " (" + esc(r.requesterId) + ")", esc(r.ownerName),
-                esc(r.fromDate) + " " + esc(r.fromTime), esc(r.toDate) + " " + esc(r.toTime),
-                tag(r.status, r.status === "ACCEPTED" ? "good" : r.status === "PENDING" ? "" : "bad"), esc(r.cancellationReason || ""), a]);
+            if (r.status === "PENDING") a = btn("Accept", "act(" + r.id + ",'accept')", "green") + btn("Reject", "act(" + r.id + ",'reject')", "red");
+            if (r.status === "PENDING" || r.status === "ACCEPTED") a += btn("Cancel", "act(" + r.id + ",'cancel')");
+            return a;
+        }
+    };
+}
+function renderList() {
+    var list = listFor(page);
+    $("view").innerHTML = '<div class="panel"><div class="tools"><input id="q" placeholder="Search" value="' + esc(state.q) + '">' +
+        (list.filters || []).map(function (f) {
+            return '<select data-filter="' + f[0] + '"><option value="">' + f[1] + "</option>" + f[2].map(function (o) {
+                return "<option" + (state[f[0]] === o ? " selected" : "") + ">" + esc(o) + "</option>";
+            }).join("") + "</select>";
+        }).join("") + '<button onclick="exportCsv()">Download CSV</button>' +
+        (list.add ? btn(list.add[0], list.add[1], "main") : "") + '</div><div id="rows"></div></div>';
+    $("q").oninput = function () { state.q = this.value; state.at = 0; renderRows(); };
+    document.querySelectorAll("[data-filter]").forEach(function (s) {
+        s.onchange = function () { state[s.getAttribute("data-filter")] = s.value; state.at = 0; renderRows(); };
+    });
+    renderRows();
+}
+function renderRows() {
+    var list = listFor(page), q = state.q.toLowerCase();
+    shown = list.rows.filter(function (row) {
+        var text = list.columns.map(function (c) { return c[1](row); }).join(" ").toLowerCase();
+        return text.indexOf(q) !== -1 && (list.filters || []).every(function (f) { return !state[f[0]] || f[3](row) === state[f[0]]; });
+    });
+    if (state.sort !== null) {
+        var get = list.columns[state.sort][1];
+        shown.sort(function (a, b) {
+            return state.dir * String(get(a) == null ? "" : get(a)).localeCompare(String(get(b) == null ? "" : get(b)), undefined, { numeric: true });
         });
     }
-    el("rows").innerHTML = body.length ? '<div class="scroll"><table><tr>' + heads.map(function (h) { return "<th>" + h + "</th>"; }).join("") +
-        "</tr>" + body.join("") + "</table></div>" : '<div class="empty">Nothing to show.</div>';
+    var pages = Math.max(1, Math.ceil(shown.length / SIZE));
+    state.at = Math.min(state.at, pages - 1);
+    var body = shown.slice(state.at * SIZE, (state.at + 1) * SIZE).map(function (row) {
+        return "<tr>" + list.columns.map(function (c) { return "<td>" + (c[2] ? c[2](row) : esc(c[1](row))) + "</td>"; }).join("") +
+            "<td>" + list.actions(row) + "</td></tr>";
+    }).join("");
+    $("rows").innerHTML = !shown.length ? '<div class="empty">Nothing to show.</div>' :
+        '<div class="scroll"><table><tr>' + list.columns.map(function (c, i) {
+            return '<th onclick="sortBy(' + i + ')">' + c[0] + (state.sort === i ? (state.dir > 0 ? " (A-Z)" : " (Z-A)") : "") + "</th>";
+        }).join("") + "<th>Actions</th></tr>" + body + '</table></div><div class="pages"><span>' + shown.length +
+        " record(s), page " + (state.at + 1) + " of " + pages + "</span><button " + (state.at ? "" : "disabled") +
+        ' onclick="turn(-1)">Previous</button><button ' + (state.at < pages - 1 ? "" : "disabled") + ' onclick="turn(1)">Next</button></div>';
+}
+function sortBy(i) { state.dir = state.sort === i ? -state.dir : 1; state.sort = i; renderRows(); }
+function turn(step) { state.at += step; renderRows(); }
+function exportCsv() {
+    var list = listFor(page);
+    function cell(v) {
+        v = String(v == null ? "" : v);
+        if (/^[=+\-@\t\r]/.test(v)) v = "'" + v;   // stops Excel running it as a formula
+        return '"' + v.replace(/"/g, '""') + '"';
+    }
+    var lines = [list.columns.map(function (c) { return cell(c[0]); }).join(",")].concat(shown.map(function (row) {
+        return list.columns.map(function (c) { return cell(c[1](row)); }).join(",");
+    }));
+    var link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv" }));
+    link.download = "nearmypark-" + page + ".csv";
+    link.click();
+}
+function related(id) {
+    var u = find(db.users, "userId", id);
+    var target = u.role === "DRIVER" ? "requests" : "parkings";
+    state.next = u.phone;
+    location.hash = target;
 }
 
-/* ---------- forms ---------- */
+/* ---------- forms and actions ---------- */
 function field(label, id, value, type) {
     return "<label>" + label + '<input id="' + id + '" type="' + (type || "text") + '" value="' + esc(value) + '" autocomplete="' +
         (type === "password" ? "new-password" : "off") + '"></label>';
@@ -166,71 +276,93 @@ function select(label, id, options, chosen) {
         return '<option value="' + esc(o[0]) + '"' + (o[0] === chosen ? " selected" : "") + ">" + esc(o[1]) + "</option>";
     }).join("") + "</select></label>";
 }
+function val(id) { return $(id).value.trim(); }
+function closeForm() { $("shade").style.display = "none"; }
 function openForm(title, html, save) {
-    el("form").innerHTML = "<h2>" + title + "</h2>" + html + '<div class="msg" id="msg"></div><div class="row">' +
-        '<button type="button" onclick="closeForm()">Close</button><button type="submit" class="add">Save</button></div>';
-    el("form").onsubmit = function (e) {
+    $("form").innerHTML = "<h3>" + title + "</h3>" + html + '<div class="ui-msg" id="msg"></div><button>Save</button>' +
+        '<button type="button" class="ui-close" onclick="closeForm()">Close</button>';
+    $("form").onsubmit = function (e) {
         e.preventDefault();
-        el("msg").textContent = "";
-        save().then(function () { closeForm(); show(current); }).catch(function (err) { el("msg").textContent = err.message; });
+        $("msg").textContent = "";
+        save().then(function () { closeForm(); alert("Saved"); return load(); })
+            .catch(function (err) { $("msg").textContent = err.message; });
     };
-    el("overlay").style.display = "flex";
+    $("shade").style.display = "flex";
 }
-function closeForm() { el("overlay").style.display = "none"; }
-function val(id) { return el(id).value.trim(); }
-var ROLE_OPTIONS = [["DRIVER","Driver"],["PROPRIETOR","Proprietor"]];
-
-function userForm(id) {
-    var u = id ? cache.users.filter(function (x) { return x.userId === id; })[0] : {};
+function userForm(id, role) {
+    var u = id ? find(db.users, "userId", id) : { role: role };
     openForm(id ? "Edit user" : "Add user",
-        field("Name", "f_name", u.name) +
-        (id ? "" : field("Email", "f_email", "", "email") + field("Mobile number", "f_phone", "")) +
-        select("Role", "f_role", ROLE_OPTIONS, u.role || "DRIVER") +
+        field("Name", "f_name", u.name) + (id ? "" : field("Email", "f_email", "", "email") + field("Mobile number", "f_phone", "")) +
+        select("Account type", "f_role", [["DRIVER", "Driver"], ["PROPRIETOR", "Space Owner"]], u.role) +
         field(id ? "New password (leave empty to keep)" : "Password", "f_pass", "", "password"),
         function () {
-            var body = { name: val("f_name"), role: val("f_role"), password: el("f_pass").value };
-            if (!id) { body.email = val("f_email"); body.phone = val("f_phone"); }
+            var body = { name: val("f_name"), role: val("f_role"), password: $("f_pass").value };
+            if (!id) {
+                body.email = val("f_email");
+                body.phone = val("f_phone");
+                if (!/^[0-9]{10}$/.test(body.phone)) return Promise.reject(new Error("Enter a 10-digit mobile number"));
+            }
             return api(id ? "users/" + id : "users", id ? "PUT" : "POST", body);
         });
 }
 function parkingForm(id) {
-    var p = id ? cache.parkings.filter(function (x) { return x.id === id; })[0] : {};
-    (id ? Promise.resolve([]) : api("users")).then(function (list) {
-        var owners = list.filter(function (u) { return u.role === "PROPRIETOR"; });
-        if (!id && !owners.length) { alert("Add a Proprietor user first (Users tab)."); return; }
-        var vehicles = VEHICLES.slice();
-        if (p.vehicleType && vehicles.indexOf(p.vehicleType) === -1) { vehicles.push(p.vehicleType); }
-        openForm(id ? "Edit parking" : "Add parking",
-            (id ? "" : select("Owner", "f_owner", owners.map(function (u) { return [u.phone, u.name + " (" + u.phone + ")"]; }))) +
-            field("Location", "f_location", p.location) + field("Address", "f_address", p.address) +
-            select("Vehicle type", "f_vehicle", vehicles.map(function (v) { return [v, v]; }), p.vehicleType) +
-            field("Mobile number", "f_mobile", p.mobile) + field("Alternate number", "f_alt", p.alternateMobile) +
-            field("Price", "f_price", p.price, "number") + field("Google Map link", "f_map", p.mapLink) +
-            (id ? '<label><input type="checkbox" id="f_booked"' + (p.booked ? " checked" : "") + ">Mark as booked</label>" : ""),
-            function () {
-                var body = { location: val("f_location"), address: val("f_address"), vehicleType: val("f_vehicle"),
-                    mobile: val("f_mobile"), alternateMobile: val("f_alt"), price: parseFloat(val("f_price")) || 0,
-                    mapLink: val("f_map"), booked: id ? el("f_booked").checked : false };
-                if (!id) { body.ownerPhone = val("f_owner"); }
-                return api(id ? "parkings/" + id : "parkings", id ? "PUT" : "POST", body);
-            });
-    }).catch(function (e) { alert(e.message); });
+    var p = id ? find(db.parkings, "id", id) : {};
+    var owners = byRole("PROPRIETOR");
+    if (!id && !owners.length) return alert("Please add a space owner first");
+    var vehicles = VEHICLES.slice();
+    if (p.vehicleType && vehicles.indexOf(p.vehicleType) === -1) vehicles.push(p.vehicleType);
+    openForm(id ? "Edit parking" : "Add parking",
+        (id ? "" : select("Owner", "f_owner", owners.map(function (u) { return [u.phone, u.name + " (" + u.phone + ")"]; }))) +
+        field("Location", "f_location", p.location) + field("Address", "f_address", p.address) +
+        select("Vehicle type", "f_vehicle", vehicles.map(function (v) { return [v, v]; }), p.vehicleType) +
+        field("Mobile number", "f_mobile", p.mobile) + field("Alternate number", "f_alt", p.alternateMobile) +
+        field("Price", "f_price", p.price, "number") + field("Google Map link", "f_map", p.mapLink) +
+        select("Status", "f_booked", [["no", "Available"], ["yes", "Booked"]], p.booked ? "yes" : "no"),
+        function () {
+            var body = { location: val("f_location"), address: val("f_address"), vehicleType: val("f_vehicle"),
+                mobile: val("f_mobile"), alternateMobile: val("f_alt"), price: parseFloat(val("f_price")) || 0,
+                mapLink: val("f_map"), booked: val("f_booked") === "yes" };
+            if (!id) body.ownerPhone = val("f_owner");
+            return api(id ? "parkings/" + id : "parkings", id ? "PUT" : "POST", body);
+        });
 }
-function run(promise) { promise.then(function () { show(current); }).catch(function (e) { alert(e.message); }); }
+function run(promise, done) {
+    promise.then(function () { alert(done); return load(); }).catch(function (e) { alert("Error: " + e.message); });
+}
 function setBlock(id, block) {
-    if (block && !confirm("Block this user? They will not be able to login.")) { return; }
-    run(api("users/" + id + (block ? "/block" : "/unblock"), "PUT"));
+    if (block && !confirm("Block this user? They will not be able to log in.")) return;
+    run(api("users/" + id + (block ? "/block" : "/unblock"), "PUT"), block ? "User blocked" : "User unblocked");
 }
 function removeParking(id) {
-    if (!confirm("Delete this parking? Its pending/accepted requests will be cancelled.")) { return; }
-    run(api("parkings/" + id, "DELETE"));
+    if (!confirm("Delete this parking? Its pending and accepted requests will be cancelled.")) return;
+    run(api("parkings/" + id, "DELETE"), "Parking deleted");
 }
-function requestAction(id, action) {
-    if (!confirm(action.charAt(0).toUpperCase() + action.slice(1) + " this request?")) { return; }
-    run(api("requests/" + id + "/" + action, "PUT"));
+function act(id, action) {
+    if (!confirm(nice(action) + " this request?")) return;
+    run(api("requests/" + id + "/" + action, "PUT"), "Request updated");
 }
-show("overview");
+
+/* ---------- page switching ---------- */
+function render() {
+    $("title").textContent = TITLES[page];
+    document.querySelectorAll("aside a").forEach(function (a) { a.className = a.getAttribute("href") === "#" + page ? "on" : ""; });
+    if (page === "dashboard") dashboard();
+    else renderList();
+}
+function go() {
+    var name = location.hash.slice(1);
+    page = TITLES[name] ? name : "dashboard";
+    state = { q: state.next || "", at: 0, sort: null, dir: 1 };
+    document.body.classList.remove("open");
+    render();
+}
+window.onhashchange = go;
+$("menu").onclick = function () { document.body.classList.toggle("open"); };
+$("refresh").onclick = function () { load(); };
+$("who").textContent = sessionStorage.getItem("userName") || "";
+page = TITLES[location.hash.slice(1)] ? location.hash.slice(1) : "dashboard";
+state = { q: "", at: 0, sort: null, dir: 1 };
+load();
 </script>
-<script src="nav.js"></script>
 </body>
 </html>
